@@ -1,19 +1,16 @@
-import { writeFile } from 'node:fs/promises';
-import path from 'node:path';
-import { gitHeadCommits, gitMergeBase } from './git.ts';
 import { githubGraphqlRepository } from './github-api.ts';
-import { isMainModule, isRecord, repositoryPattern, shaPattern } from './review-protocol.ts';
+import { isRecord, repositoryPattern } from './review-protocol.ts';
 
 const batchSize = 100;
 
-type Association = {
+export type Association = {
   repository: string;
   number: number;
   title: string;
   url: string;
 };
 
-type AssociationIndex = {
+export type AssociationIndex = {
   pull_requests: Association[];
   issues: Association[];
 };
@@ -173,45 +170,4 @@ export async function listReviewAssociations({
     pull_requests: [...pullRequests.values()].sort(compare),
     issues: [...issues.values()].sort(compare),
   };
-}
-
-export async function main() {
-  const {
-    REVIEW_TARGET_PATH: targetPath,
-    REVIEW_REPOSITORY: repository,
-    REVIEW_PULL_NUMBER: pullNumberValue,
-    REVIEW_BASE_SHA: baseSha,
-    REVIEW_HEAD_SHA: headSha,
-    REVIEW_ASSOCIATIONS_PATH: output,
-    GH_TOKEN: token,
-    GITHUB_GRAPHQL_URL: graphql,
-  } = process.env;
-  if (!targetPath || !repository || !pullNumberValue || !baseSha || !headSha || !output || !token) {
-    throw new Error('Missing review association environment');
-  }
-  const pullNumber = Number(pullNumberValue);
-  if (!path.isAbsolute(targetPath) || !path.isAbsolute(output)
-    || !repositoryPattern.test(repository)
-    || !Number.isSafeInteger(pullNumber) || pullNumber < 1
-    || !shaPattern.test(baseSha) || !shaPattern.test(headSha)) {
-    throw new Error('Invalid review association environment');
-  }
-
-  const mergeBase = await gitMergeBase(targetPath, baseSha, headSha);
-  const commits = await gitHeadCommits(targetPath, mergeBase, headSha);
-  const associations = await listReviewAssociations({
-    commits,
-    repository,
-    pullNumber,
-    token,
-    graphql,
-  });
-  await writeFile(output, `${JSON.stringify(associations, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
-}
-
-if (isMainModule(import.meta.url)) {
-  main().catch((error: unknown) => {
-    console.error(error);
-    process.exitCode = 1;
-  });
 }

@@ -1,11 +1,9 @@
 import { spawn } from 'node:child_process';
-import { writeFile } from 'node:fs/promises';
-import path from 'node:path';
 import { checkpointQuery, reviewedCheck } from './find-review-checkpoint.ts';
-import { gitChangedFiles, gitExec, gitMergeBase } from './git.ts';
+import { gitChangedFiles, gitExec } from './git.ts';
 import { githubGraphqlRepository } from './github-api.ts';
 import { fetchReviewCommits } from './prepare-review-sources.ts';
-import { isMainModule, isRecord, repositoryPattern, shaPattern } from './review-protocol.ts';
+import { isRecord, shaPattern } from './review-protocol.ts';
 
 const batchSize = 50;
 // Each source has up to 100 suites × 100 runs; small batches stay within the GraphQL node limit.
@@ -189,33 +187,4 @@ export async function attributeReviewSources(options: AttributeOptions): Promise
   const involved = new Map<number, SourcePullRequest>();
   for (const source of reviewedSources) involved.set(source.number, { number: source.number, title: source.title, url: source.url });
   return { reviewed, composition, pull_requests: [...involved.values()].sort((a, b) => a.number - b.number) };
-}
-
-export async function main() {
-  const {
-    REVIEW_TARGET_PATH: targetPath, REVIEW_REPOSITORY: repository, REVIEW_REPOSITORY_ID: repositoryId,
-    REVIEW_BASE_SHA: baseSha, REVIEW_HEAD_SHA: headSha, REVIEW_APP_SLUG: appSlug, REVIEW_TRIGGER_SOURCE: source,
-    REVIEW_ATTRIBUTION_PATH: output, GH_TOKEN: token, GITHUB_GRAPHQL_URL: graphql,
-  } = process.env;
-  if (!targetPath || !repository || !repositoryId || !baseSha || !headSha || !appSlug || !source || !output || !token) {
-    throw new Error('Missing review attribution environment');
-  }
-  if (!path.isAbsolute(targetPath) || !path.isAbsolute(output) || !repositoryPattern.test(repository) || !/^[0-9]+$/.test(repositoryId)
-    || !shaPattern.test(baseSha) || !shaPattern.test(headSha) || !/^[A-Za-z0-9-]+$/.test(appSlug)) {
-    throw new Error('Invalid review attribution environment');
-  }
-  // Thread requests review only the discussed file and skip source attribution.
-  let attribution = emptyAttribution;
-  if (source !== 'thread') {
-    const mergeBase = await gitMergeBase(targetPath, baseSha, headSha);
-    attribution = await attributeReviewSources({ targetPath, repository, repositoryId, mergeBase, headSha, appSlug, token, graphql });
-  }
-  await writeFile(output, `${JSON.stringify(attribution)}\n`, { encoding: 'utf8', mode: 0o600 });
-}
-
-if (isMainModule(import.meta.url)) {
-  main().catch((error: unknown) => {
-    console.error(error);
-    process.exitCode = 1;
-  });
 }

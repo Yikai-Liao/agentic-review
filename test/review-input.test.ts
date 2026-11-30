@@ -5,47 +5,34 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { SourceAttribution } from '../scripts/attribute-review-sources.ts';
 import { type CommandRunner } from '../scripts/git.ts';
+import type { AssociationIndex } from '../scripts/list-review-associations.ts';
 import { prepareReviewInput } from '../scripts/prepare-review-input.ts';
-import { buildReviewRequest, initialReviewCoverage } from '../scripts/review-coverage.ts';
 import { readDiscussion } from '../scripts/refresh-review-discussion.ts';
-
-async function main(run: CommandRunner) {
-  const { request } = JSON.parse(readFileSync(process.env.REVIEW_CONTEXT_PATH!, 'utf8'));
-  return prepareReviewInput({ repository: request.repository, pullNumber: String(request.pull_number),
-    baseSha: request.base_sha, headSha: request.head_sha, metadata: { title: 'Test PR' } },
-  await readDiscussion(request.repository, String(request.pull_number), run), run);
-}
+import { buildReviewRequest, initialReviewCoverage, type ReviewContext } from '../scripts/review-coverage.ts';
 
 const readInput = (file: string) => JSON.parse(readFileSync(file, 'utf8')).materials
   .map((item: { title: string; path: string }) => `## ${item.title}\n\n${readFileSync(item.path, 'utf8')}`).join('\n\n');
 
 test('Startup materials are indexed by meaning and keep the discussion baseline, project rules, and pinned-range patches', async () => {
   const directory = mkdtempSync(path.join(tmpdir(), 'review-input-'));
-  const originalEnv = { ...process.env };
   try {
     const base = path.join(directory, 'base');
     const head = path.join(directory, 'head');
     mkdirSync(base);
     mkdirSync(head);
-    Object.assign(process.env, {
-      REVIEW_REPOSITORY: 'owner/repo', REVIEW_PULL_NUMBER: '60',
-      REVIEW_TARGET_PATH: head, REVIEW_BASE_PATH: base,
-      REVIEW_WORKSPACE_PATH: directory,
-      REVIEW_CONTEXT_PATH: path.join(directory, 'review-context.json'),
-      REVIEW_INPUT_PATH: path.join(directory, 'input.md'),
-      REVIEW_ASSOCIATIONS_PATH: path.join(directory, 'associations.json'),
-      REVIEW_ATTRIBUTION_PATH: path.join(directory, 'attribution.json'),
-    });
-    const associations = {
+    const inputPath = path.join(directory, 'input.md');
+    let associations: AssociationIndex = {
       pull_requests: [{ repository: 'owner/repo', number: 59, title: 'Source PR', url: 'https://github.com/owner/repo/pull/59' }],
       issues: [],
     };
-    writeFileSync(process.env.REVIEW_ASSOCIATIONS_PATH!, JSON.stringify(associations));
     const sourcePullRequest = { number: 59, title: 'Source PR', url: 'https://github.com/owner/repo/pull/59' };
-    writeFileSync(process.env.REVIEW_ATTRIBUTION_PATH!, JSON.stringify({
-      reviewed: ['src/billing.ts'], composition: [{ path: 'src/auth.ts', pull_requests: [sourcePullRequest] }], pull_requests: [sourcePullRequest],
-    }));
+    const attribution: SourceAttribution = {
+      reviewed: ['src/billing.ts'],
+      composition: [{ path: 'src/auth.ts', pull_requests: [sourcePullRequest] }],
+      pull_requests: [sourcePullRequest],
+    };
     writeFileSync(path.join(base, '.agentic-review.md'), 'Review at the code level by default.');
     writeFileSync(path.join(head, '.agentic-review.md'), 'Review design docs at the architecture level.');
     writeFileSync(path.join(head, 'AGENTS.md'), 'Project constraint: review development plans at the plan level.');
@@ -55,7 +42,8 @@ test('Startup materials are indexed by meaning and keep the discussion baseline,
     writeFileSync(path.join(base, 'src/AGENTS.md'), 'Old directory rule: unify interface error classes.');
     const initialRequest = buildReviewRequest({ repository: 'owner/repo', pullNumber: 60,
       baseSha: 'a'.repeat(40), headSha: 'b'.repeat(40), runId: '20', text: 'Auth only' });
-    writeFileSync(process.env.REVIEW_CONTEXT_PATH!, JSON.stringify({ request: initialRequest, source_reviewed: ['src/billing.ts'] }));
+    let context: ReviewContext = { request: initialRequest, source_reviewed: ['src/billing.ts'] };
+    let previousPath: string | undefined;
     writeFileSync(path.join(directory, 'review-progress.json'), JSON.stringify({ ledger: [{ path: 'src/auth.ts', status: 'pending' }] }));
     const run = async (command: string, args: string[]) => {
       if (command === 'git') return args.includes('--name-only') ? 'src/auth.ts\0' : 'diff --git a/src/auth.ts b/src/auth.ts\n+auth change\n';
@@ -65,8 +53,28 @@ test('Startup materials are indexed by meaning and keep the discussion baseline,
       } } } }]);
       return args.includes('view') ? '{"title":"Test PR"}' : '[[{"id":1,"body":"Explicit decision"}]]';
     };
-    await main(run);
-    const input = readInput(process.env.REVIEW_INPUT_PATH!);
+    const prepare = async (runner: CommandRunner) => prepareReviewInput({
+      snapshot: {
+        repository: context.request.repository,
+        pullNumber: String(context.request.pull_number),
+        baseSha: context.request.base_sha,
+        headSha: context.request.head_sha,
+        metadata: { title: 'Test PR' },
+      },
+      discussionSnapshot: await readDiscussion(context.request.repository, String(context.request.pull_number), runner),
+      context,
+      associations,
+      attribution,
+      targetPath: head,
+      basePath: base,
+      workspacePath: directory,
+      inputPath,
+      previousPath,
+      run: runner,
+    });
+
+    await prepare(run);
+    const input = readInput(inputPath);
     assert.ok(input.includes('Test PR'));
     assert.ok(input.includes('## Review request'));
     const index = input.split('## PR association index\n\n')[1].split('\n\n## ')[0];
@@ -119,20 +127,26 @@ test('Startup materials are indexed by meaning and keep the discussion baseline,
     assert.equal(baseline.repository, 'owner/repo');
     assert.ok(baseline.fingerprints.inline_comments['1']);
     // A first explicit request and the whole PR share the merge-base range, so only one patch is generated.
-    const prRequest = { ...initialRequest, source: 'pr_comment', comment_id: '3', root_comment_id: '3' };
-    writeFileSync(process.env.REVIEW_CONTEXT_PATH!, JSON.stringify({ request: prRequest, source_reviewed: ['src/billing.ts'],
-      default_plan: { ranges: [{ comparison_start: prRequest.comparison_start, comparison_end: prRequest.head_sha }] } }));
+    const prRequest = { ...initialRequest, source: 'pr_comment' as const, comment_id: '3', root_comment_id: '3' };
+    context = {
+      request: prRequest,
+      source_reviewed: ['src/billing.ts'],
+      default_plan: {
+        kind: 'pr', mode: 'full', inherited_from_run: null, reason: 'no_history', previous_status: null,
+        ranges: [{ targets: ['complete pull request'], comparison_start: prRequest.comparison_start, comparison_end: prRequest.head_sha }],
+      },
+    };
     let patchReads = 0;
-    await main(async (command, args) => {
+    await prepare(async (command, args) => {
       if (command === 'git' && args.includes('--unified=3')) patchReads++;
       return run(command, args);
     });
-    const patches = JSON.parse(readFileSync(process.env.REVIEW_INPUT_PATH!, 'utf8')).materials
+    const patches = JSON.parse(readFileSync(inputPath, 'utf8')).materials
       .filter((item: { kind: string }) => item.kind === 'changes');
     assert.equal(patchReads, 1);
     assert.equal(patches.length, 1);
     assert.equal(patches[0].use, 'changes');
-    writeFileSync(process.env.REVIEW_CONTEXT_PATH!, JSON.stringify({ request: initialRequest, source_reviewed: ['src/billing.ts'] }));
+    context = { request: initialRequest, source_reviewed: ['src/billing.ts'] };
     // An unchanged earlier snapshot only lowers default preload priority; new replies or edits still deliver the full thread.
     const history = path.join(directory, 'history');
     mkdirSync(history);
@@ -140,24 +154,24 @@ test('Startup materials are indexed by meaning and keep the discussion baseline,
     writeFileSync(path.join(history, 'discussion-baseline.json'), JSON.stringify(baseline));
     writeFileSync(path.join(history, 'notes.md'), 'level: architecture\nEarlier judgment: keep the original scope when reading results.');
     writeFileSync(path.join(history, 'review-result.json'), JSON.stringify({ body: 'Previous explicit conclusion', comments: [], thread_updates: [], request_reply: null }));
-    process.env.REVIEW_PREVIOUS_WORKSPACE_PATH = history;
-    await main(run);
-    assert.ok(readInput(process.env.REVIEW_INPUT_PATH!).includes('Earlier judgment: keep the original scope when reading results.'));
-    assert.ok(readInput(process.env.REVIEW_INPUT_PATH!).includes('Previous explicit conclusion'));
-    const materialIndex = () => JSON.parse(readFileSync(process.env.REVIEW_INPUT_PATH!, 'utf8')).materials as Array<{ kind: string; title: string; use: string; path: string }>;
+    previousPath = history;
+    await prepare(run);
+    assert.ok(readInput(inputPath).includes('Earlier judgment: keep the original scope when reading results.'));
+    assert.ok(readInput(inputPath).includes('Previous explicit conclusion'));
+    const materialIndex = () => JSON.parse(readFileSync(inputPath, 'utf8')).materials as Array<{ kind: string; title: string; use: string; path: string }>;
     assert.ok(materialIndex().filter(item => item.kind === 'discussion').every(item => item.use === 'reference'));
     for (const comments of [
       [{ id: 1, body: 'Explicit decision', path: 'src/auth.ts' }, { id: 2, in_reply_to_id: 1, body: 'Follow-up confirmation', path: 'src/auth.ts' }],
       [{ id: 1, body: 'Edited decision', path: 'src/auth.ts' }],
     ]) {
-      await main(async (command, args) => command === 'gh' && args.some(arg => arg.includes('/pulls/60/comments?'))
+      await prepare(async (command, args) => command === 'gh' && args.some(arg => arg.includes('/pulls/60/comments?'))
         ? JSON.stringify([comments]) : run(command, args));
       const thread = materialIndex().find(item => item.title === 'Review thread 1')!;
       assert.equal(thread.use, 'discussion');
       const content = readFileSync(thread.path, 'utf8');
       for (const comment of comments) assert.ok(content.includes(comment.body));
     }
-    await main(async (command, args) => command === 'gh' && args.includes('graphql')
+    await prepare(async (command, args) => command === 'gh' && args.includes('graphql')
       ? JSON.stringify([{ data: { repository: { pullRequest: { reviewThreads: {
         nodes: [{ id: 'unmatched-thread', isResolved: false, isOutdated: false, resolvedBy: null, comments: { nodes: [{ databaseId: 99 }] } }],
         pageInfo: { hasNextPage: false, endCursor: null },
@@ -165,27 +179,26 @@ test('Startup materials are indexed by meaning and keep the discussion baseline,
     const unmatched = materialIndex().find(item => item.title === 'Review thread 99')!;
     assert.equal(unmatched.use, 'discussion');
     assert.ok(readFileSync(unmatched.path, 'utf8').includes('unmatched-thread'));
-    delete process.env.REVIEW_PREVIOUS_WORKSPACE_PATH;
-    await assert.rejects(main(async () => { throw new Error('GitHub unavailable'); }), /GitHub unavailable/);
-    writeFileSync(process.env.REVIEW_ASSOCIATIONS_PATH!, JSON.stringify({ pull_requests: [], issues: [] }));
-    await main(run);
-    assert.ok(readInput(process.env.REVIEW_INPUT_PATH!).includes('"pull_requests": []'));
-    writeFileSync(process.env.REVIEW_ASSOCIATIONS_PATH!, 'invalid json');
-    await assert.rejects(main(run), SyntaxError);
-    rmSync(process.env.REVIEW_ASSOCIATIONS_PATH!);
-    await assert.rejects(main(run), /ENOENT/);
+    previousPath = undefined;
+    await assert.rejects(prepare(async () => { throw new Error('GitHub unavailable'); }), /GitHub unavailable/);
+    associations = { pull_requests: [], issues: [] };
+    await prepare(run);
+    assert.ok(readInput(inputPath).includes('"pull_requests": []'));
 
     // A large comment stays as separate raw text, and other rules and patches remain individually readable.
-    writeFileSync(process.env.REVIEW_ASSOCIATIONS_PATH!, JSON.stringify(associations));
+    associations = {
+      pull_requests: [{ repository: 'owner/repo', number: 59, title: 'Source PR', url: 'https://github.com/owner/repo/pull/59' }],
+      issues: [],
+    };
     const largeDecision = 'Explicit decision: keep the original scope. 🙂'.repeat(6000);
-    await main(async (command, args) => command === 'git' || args.includes('view') || args.includes('graphql')
+    await prepare(async (command, args) => command === 'git' || args.includes('view') || args.includes('graphql')
       ? run(command, args)
       : JSON.stringify([[{ id: 1, body: largeDecision }]]));
-    const completeInput = readInput(process.env.REVIEW_INPUT_PATH!);
+    const completeInput = readInput(inputPath);
     assert.ok(completeInput.includes(largeDecision));
     assert.ok(completeInput.includes('## Head AGENTS.md'));
     assert.ok(completeInput.includes('Workspace resume manifest'));
-    const catalog = JSON.parse(readFileSync(process.env.REVIEW_INPUT_PATH!, 'utf8'));
+    const catalog = JSON.parse(readFileSync(inputPath, 'utf8'));
     assert.ok(catalog.materials.some((item: { kind: string; location: string }) => item.kind === 'changes' && item.location === 'src/auth.ts'));
 
     // Verify enumeration with real Git instead of pinning the arguments and output shape of an equivalent implementation.
@@ -207,10 +220,9 @@ test('Startup materials are indexed by meaning and keep the discussion baseline,
     const request = buildReviewRequest({ repository: 'owner/repo', pullNumber: 60,
       baseSha, headSha: oldHead, runId: '10' });
     writeFileSync(path.join(previous, 'review-coverage.json'), JSON.stringify(initialReviewCoverage(request)));
-    writeFileSync(process.env.REVIEW_CONTEXT_PATH!, JSON.stringify({ request: { ...request, head_sha: newHead, run_id: '11' }, source_reviewed: [] }));
-    writeFileSync(process.env.REVIEW_ASSOCIATIONS_PATH!, JSON.stringify(associations));
-    process.env.REVIEW_PREVIOUS_WORKSPACE_PATH = previous;
-    await main(run);
+    context = { request: { ...request, head_sha: newHead, run_id: '11' }, source_reviewed: [] };
+    previousPath = previous;
+    await prepare(run);
     const manifestPath = path.join(directory, 'resume-manifest.json');
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
     assert.deepEqual(manifest.changed_paths.sort(), ['旧文件.ts', '含\n换行.ts'].sort());
@@ -228,7 +240,7 @@ test('Startup materials are indexed by meaning and keep the discussion baseline,
     writeFileSync(path.join(directory, 'review-progress.json'), JSON.stringify({
       ledger: [{ path: '含\n换行.ts', status: 'pending' }],
     }));
-    await main(run);
+    await prepare(run);
     const unknown = JSON.parse(readFileSync(manifestPath, 'utf8'));
     assert.equal(unknown.changed_paths, null);
     assert.deepEqual(unknown.pending_files, ['含\n换行.ts']);
@@ -236,10 +248,9 @@ test('Startup materials are indexed by meaning and keep the discussion baseline,
     assert.equal(ledger.length, 1);
     assert.equal(ledger[0].path, '含\n换行.ts');
     assert.equal(ledger[0].status, 'pending');
-    assert.ok(readInput(process.env.REVIEW_INPUT_PATH!).includes('Test PR'));
+    assert.ok(readInput(inputPath).includes('Test PR'));
 
   } finally {
-    process.env = originalEnv;
     rmSync(directory, { recursive: true, force: true });
   }
 });

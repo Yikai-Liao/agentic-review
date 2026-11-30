@@ -43,11 +43,11 @@ const selectFields = (record: Record<string, unknown>, fields: readonly string[]
 
 // The current PR, related PRs, and discussion refresh share one evidence shape: review text and positions are kept,
 // while avatars, follower lists, and API navigation URLs repeated on every comment stay out of the model context.
-function discussionEvidence(record: RecordWithId): RecordWithId {
+function discussionEvidence(record: RecordWithId, appSlug = process.env.REVIEW_APP_SLUG): RecordWithId {
   const { url, node_id, issue_url, pull_request_url, _links, user, performed_via_github_app, ...evidence } = record;
   // Run statistics are for humans only; our own footer must not become paid review material next round.
   // Limited to the current app identity: the same markers from humans or other bots remain evidence.
-  if (process.env.REVIEW_APP_SLUG && (user as { login?: string } | null)?.login === `${process.env.REVIEW_APP_SLUG}[bot]`
+  if (appSlug && (user as { login?: string } | null)?.login === `${appSlug}[bot]`
     && typeof evidence.body === 'string') {
     const start = evidence.body.lastIndexOf(reviewMetadataStart);
     const end = evidence.body.indexOf(reviewMetadataEnd, start);
@@ -64,7 +64,13 @@ function discussionEvidence(record: RecordWithId): RecordWithId {
   return evidence;
 }
 
-export async function readDiscussion(repository: string, pull: string, run: CommandRunner = runCommand, baseline?: DiscussionBaseline) {
+export async function readDiscussion(
+  repository: string,
+  pull: string,
+  run: CommandRunner = runCommand,
+  baseline?: DiscussionBaseline,
+  appSlug = process.env.REVIEW_APP_SLUG,
+) {
   if (!repositoryPattern.test(repository) || !/^[1-9]\d*$/.test(pull)) throw new Error('Invalid PR target');
   if (baseline && (baseline.repository !== repository || baseline.pull !== pull ||
       !Number.isFinite(Date.parse(baseline.since)))) throw new Error('Invalid discussion baseline');
@@ -102,7 +108,7 @@ export async function readDiscussion(repository: string, pull: string, run: Comm
     }
     discussion[kind] = pages.flat().map(record => {
       if (!Number.isInteger(record?.id) || typeof record.body !== 'string') throw new Error(`Invalid ${kind} record`);
-      return discussionEvidence(record);
+      return discussionEvidence(record, appSlug);
     });
   }
   const pages = JSON.parse(responses[routes.length]!);

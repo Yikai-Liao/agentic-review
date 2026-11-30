@@ -2,29 +2,53 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { runCommand, safeDiffOptions, type CommandRunner } from './git.ts';
-import { groupReviewThreads, readDiscussion, type DiscussionBaseline } from './refresh-review-discussion.ts';
-import { requiredEnv } from './review-protocol.ts';
 import type { SourceAttribution } from './attribute-review-sources.ts';
+import { runCommand, safeDiffOptions, type CommandRunner } from './git.ts';
+import type { AssociationIndex } from './list-review-associations.ts';
 import { prepareReviewWorkspace } from './prepare-review-workspace.ts';
-import type { ReviewProgress } from './review-coverage.ts';
+import { groupReviewThreads, type DiscussionBaseline, type readDiscussion } from './refresh-review-discussion.ts';
 import type { ReviewSnapshot } from './resolve-review-snapshot.ts';
+import type { ReviewContext, ReviewProgress } from './review-coverage.ts';
 import { writeReviewInput, type ReviewMaterial } from './write-review-input.ts';
 
-export async function prepareReviewInput(snapshot: ReviewSnapshot, discussionSnapshot: Awaited<ReturnType<typeof readDiscussion>>, run: CommandRunner = runCommand) {
-  const env = process.env;
-  const required = requiredEnv;
-  const repository = required('REVIEW_REPOSITORY');
-  const pull = required('REVIEW_PULL_NUMBER');
-  const target = required('REVIEW_TARGET_PATH');
-  const base = required('REVIEW_BASE_PATH');
+export type PrepareReviewInputOptions = {
+  snapshot: ReviewSnapshot;
+  discussionSnapshot: Awaited<ReturnType<typeof readDiscussion>>;
+  context: ReviewContext;
+  associations: AssociationIndex;
+  attribution: SourceAttribution;
+  targetPath: string;
+  basePath: string;
+  workspacePath: string;
+  inputPath: string;
+  previousPath?: string;
+  checkpointHead?: string;
+  run?: CommandRunner;
+};
+
+export async function prepareReviewInput({
+  snapshot,
+  discussionSnapshot,
+  context,
+  associations,
+  attribution,
+  targetPath: target,
+  basePath: base,
+  workspacePath: workspace,
+  inputPath,
+  previousPath,
+  checkpointHead,
+  run = runCommand,
+}: PrepareReviewInputOptions) {
+  const repository = context.request.repository;
+  const pull = String(context.request.pull_number);
+  if (snapshot.repository !== repository || snapshot.pullNumber !== pull || snapshot.baseSha !== context.request.base_sha
+    || snapshot.headSha !== context.request.head_sha) {
+    throw new Error('PR snapshot does not match the review request');
+  }
   const materials: ReviewMaterial[] = [];
   const section = (kind: ReviewMaterial['kind'], title: string, content: string,
     use: ReviewMaterial['use'] = 'context', location?: string) => materials.push({ kind, title, content, use, location });
-  const associations = JSON.parse(readFileSync(required('REVIEW_ASSOCIATIONS_PATH'), 'utf8'));
-  const context = JSON.parse(readFileSync(required('REVIEW_CONTEXT_PATH'), 'utf8'));
-  if (snapshot.repository !== repository || snapshot.pullNumber !== pull || snapshot.baseSha !== context.request.base_sha
-    || snapshot.headSha !== context.request.head_sha) throw new Error('PR snapshot does not match the review request');
   const { discussion, baseline } = discussionSnapshot;
   const { body, ...metadata } = snapshot.metadata;
   // Source-reviewed files are reflected in the ledger; request material does not list them again.
@@ -36,7 +60,6 @@ export async function prepareReviewInput(snapshot: ReviewSnapshot, discussionSna
     `${context.request.comparison_start}..${context.request.head_sha}`, '--']);
   if (commits) section('metadata', 'PR commits', commits, 'reference');
   section('associations', 'PR association index', JSON.stringify(associations, null, 2));
-  const attribution: SourceAttribution = JSON.parse(readFileSync(required('REVIEW_ATTRIBUTION_PATH'), 'utf8'));
   if (attribution.pull_requests.length) {
     // Files from reviewed source PRs are not reviewed one by one; files whose stacked content differs from the source head need composition checks.
     section('associations', 'Source review attribution', JSON.stringify({
@@ -45,7 +68,6 @@ export async function prepareReviewInput(snapshot: ReviewSnapshot, discussionSna
       composition_files: attribution.composition,
     }, null, 2));
   }
-  const workspace = required('REVIEW_WORKSPACE_PATH');
   mkdirSync(workspace, { recursive: true, mode: 0o700 });
   section('metadata', 'Review runtime paths', JSON.stringify({
     control: fileURLToPath(new URL('../', import.meta.url)), target, base,
@@ -54,7 +76,6 @@ export async function prepareReviewInput(snapshot: ReviewSnapshot, discussionSna
   if (context.request.source === 'thread' && (thread?.in_reply_to_id != null || typeof thread?.path !== 'string')) {
     throw new Error('Thread request root is missing from current PR discussion');
   }
-  const previousPath = env.REVIEW_PREVIOUS_REQUEST_WORKSPACE_PATH || env.REVIEW_PREVIOUS_WORKSPACE_PATH;
   const manifest = prepareReviewWorkspace({
     workspace, context, previousPath,
     threadPath: context.request.source === 'thread' && typeof thread?.path === 'string' ? thread.path : undefined,
@@ -66,7 +87,7 @@ export async function prepareReviewInput(snapshot: ReviewSnapshot, discussionSna
         if ((error as { status?: number }).status === 1) return null;
         throw error;
       }
-      return execFileSync('git', ['-C', target, '--no-pager', 'diff', '--no-ext-diff', '--no-textconv',
+      return execFileSync('git', ['-C', target, '--no-pager', 'diff', ...safeDiffOptions,
         '--no-renames', '--name-only', '-z', previousHead, currentHead, '--'], { encoding: 'utf8', maxBuffer: Infinity }).split('\0').filter(Boolean);
     },
   });
@@ -98,13 +119,13 @@ export async function prepareReviewInput(snapshot: ReviewSnapshot, discussionSna
   // Each file and each actual comparison range is separate material, so a large diff never crowds out small patches or related discussion.
   // The request already pins the merge base; use two-dot ranges so explicit requests never regenerate the same full patch.
   const full = `${context.request.comparison_start}..${context.request.head_sha}`;
-  const checkpoint = context.request.source === 'automatic' ? env.REVIEW_CHECKPOINT_HEAD : undefined;
+  const checkpoint = context.request.source === 'automatic' ? checkpointHead : undefined;
   const comparisons = new Map<string, { title: string; use: ReviewMaterial['use'] }>([
     [full, { title: 'Whole PR', use: !checkpoint && context.request.source === 'automatic' ? 'changes' : 'reference' }],
   ]);
   if (checkpoint) comparisons.set(`${checkpoint}..${context.request.head_sha}`, { title: 'This round\'s increment', use: 'changes' });
   if (context.request.source === 'pr_comment') {
-    for (const range of context.default_plan.ranges) {
+    for (const range of context.default_plan?.ranges ?? []) {
       comparisons.set(`${range.comparison_start}..${range.comparison_end}`, { title: 'Requested range', use: 'changes' });
     }
   }
@@ -145,9 +166,9 @@ export async function prepareReviewInput(snapshot: ReviewSnapshot, discussionSna
       section('discussion', `${kind} ${record.id}`, commentText(record), unchanged(kind, record.id) ? 'reference' : 'discussion');
     }
   }
-  writeReviewInput(required('REVIEW_INPUT_PATH'), materials);
+  writeReviewInput(inputPath, materials);
   // Refresh merges startup text and increments by ID and delivers complete changed threads, with no consumption cursor.
-  writeFileSync(`${required('REVIEW_INPUT_PATH')}.discussion.json`, JSON.stringify({
+  writeFileSync(`${inputPath}.discussion.json`, JSON.stringify({
     inline_comments: discussion.inline_comments, threads: discussion.threads,
   }), { mode: 0o600 });
   writeFileSync(path.join(workspace, 'discussion-baseline.json'), JSON.stringify(baseline), { mode: 0o600 });

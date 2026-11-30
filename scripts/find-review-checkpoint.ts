@@ -274,25 +274,39 @@ export async function findReviewCheckpointSafely(options: FindOptions, warn = co
   }
 }
 
-export async function main() {
-  const {
-    REVIEW_TARGET_PATH: targetPath,
-    REPOSITORY: repository,
-    REPOSITORY_ID: repositoryId,
-    PULL_NUMBER: pullNumber,
-    BASE_SHA: baseSha,
-    HEAD_SHA: headSha,
-    REVIEW_APP_SLUG: appSlug,
-    GH_TOKEN: token,
-    CONTROL_REPOSITORY: controlRepository,
-    CONTROL_TOKEN: controlToken,
-    GITHUB_GRAPHQL_URL: graphql,
-    GITHUB_API_URL: api,
-  } = process.env;
-  if (!targetPath || !repository || !repositoryId || !pullNumber || !baseSha || !headSha || !appSlug
-    || !token || !controlRepository || !controlToken) {
-    throw new Error('Missing review checkpoint environment');
-  }
+export type ResolveCheckpointOptions = {
+  targetPath: string;
+  commits?: string[];
+  repository: string;
+  repositoryId: string;
+  pullNumber: string;
+  baseSha: string;
+  headSha: string;
+  appSlug: string;
+  token: string;
+  controlRepository: string;
+  controlToken: string;
+  graphql?: string;
+  api?: string;
+  fetchImpl?: typeof fetch;
+};
+
+export async function resolveReviewCheckpoint({
+  targetPath,
+  commits: providedCommits,
+  repository,
+  repositoryId,
+  pullNumber,
+  baseSha,
+  headSha,
+  appSlug,
+  token,
+  controlRepository,
+  controlToken,
+  graphql,
+  api,
+  fetchImpl,
+}: ResolveCheckpointOptions) {
   if (!repositoryPattern.test(repository)
     || !/^[0-9]+$/.test(repositoryId)
     || !/^[0-9]+$/.test(pullNumber)
@@ -303,8 +317,7 @@ export async function main() {
     throw new Error('Invalid review checkpoint environment');
   }
 
-  const mergeBase = await gitMergeBase(targetPath, baseSha, headSha);
-  const commits = await gitHeadCommits(targetPath, mergeBase, headSha);
+  const commits = providedCommits ?? await gitHeadCommits(targetPath, await gitMergeBase(targetPath, baseSha, headSha), headSha);
   // Candidates are all ancestors of the current head; a merge's net change (including conflict resolution) still enters the focus diff.
   // This round's Check on the same head exists before the query; query ALL so LATEST cannot hide older successful records.
   // Unchanged completions may carry over; the agent reopens indirect impact along the increment as needed.
@@ -317,6 +330,7 @@ export async function main() {
     appSlug,
     token,
     graphql,
+    fetchImpl,
   });
   const [checkpointRunId, checkpointRunAttempt] = checkpoint?.runId.split(':') ?? [];
   const artifactId = checkpoint
@@ -329,6 +343,7 @@ export async function main() {
       runAttempt: checkpointRunAttempt!,
       token: controlToken,
       api,
+      fetchImpl,
     })
     : null;
   if (!artifactId) checkpoint = null;

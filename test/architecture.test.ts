@@ -145,3 +145,32 @@ test('production TypeScript module graph has no circular dependencies (static or
   }
   assert.deepEqual(cycles, [], `Circular dependencies found:\n${cycles.join('\n')}`);
 });
+
+test('in-process orchestrators pass typed arguments instead of mutating process.env', () => {
+  const isProcessEnv = (expr: ts.Expression): boolean =>
+    ts.isPropertyAccessExpression(expr)
+    && ts.isIdentifier(expr.expression) && expr.expression.text === 'process'
+    && expr.name.text === 'env';
+
+  for (const file of listTypeScriptFiles('scripts')) {
+    const full = path.join(root, file);
+    const source = ts.createSourceFile(full, readFileSync(full, 'utf8'), ts.ScriptTarget.ES2022, true);
+    const visit = (node: ts.Node) => {
+      if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+        const left = node.left;
+        if ((ts.isPropertyAccessExpression(left) || ts.isElementAccessExpression(left)) && isProcessEnv(left.expression)) {
+          assert.fail(`${file} must pass explicit parameters instead of assigning to process.env`);
+        }
+      }
+      if (ts.isCallExpression(node)
+        && ts.isPropertyAccessExpression(node.expression)
+        && ts.isIdentifier(node.expression.expression) && node.expression.expression.text === 'Object'
+        && node.expression.name.text === 'assign'
+        && node.arguments.length > 0 && isProcessEnv(node.arguments[0])) {
+        assert.fail(`${file} must pass explicit parameters instead of Object.assign(process.env, ...)`);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+  }
+});
