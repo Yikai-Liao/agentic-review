@@ -228,7 +228,7 @@ The review job uses Pi's native retry: `retry.baseDelayMs: 15000`, waiting 15, 3
 
 Preparation assembles the trusted rules in a runner temporary file. The Action receives its path and a short kickoff message. The review-input extension loads the rules into the first user message before Pi budgets the rest of the input. This keeps the rules out of the process environment, where a single entry on the Linux runner is limited to 128 KiB.
 
-Context is managed by [`pi-fold`](https://github.com/shaneconner/fold), pinned by the workflow's `PI_FOLD_VERSION` and installed and cached by version before the agent starts. At 80% of the window it folds the earliest completed tool batches into short code-generated summaries while the original stays in the session JSONL. The whole review is one unfinished user turn, and pi-fold treats that turn's first user message (the startup prompt and preloaded rules) as unfoldable; an integration test submits several consecutive folds with a prompt larger than 128 KiB and the last request still contains the full prompt. Whether preloaded review material can be folded is not separately verified. Folding calls no model, so there is no slow summary request like native compaction: PR #129's self-review once triggered native compaction at 256K, the summary request ran 58 seconds and failed, and the whole round was lost. Pi's native `read` tool still enforces its own 2,000-line and 50 KiB limits before pi-fold runs: when a file exceeds either limit, `read` returns an offset continuation notice without saving the omitted lines in `pi-fold-evidence/`, so recovering missing lines requires reading the original file from that offset. Since `pi-fold@4.3.3`, pi-fold no longer applies its earlier 16 KiB cut on top of `read`; it cuts a tool result only if the returned result exceeds a quarter of the window (or preserves bash output that Pi itself truncated), writing that full tool output to `pi-fold-evidence/` in the session directory with a plain truncation notice pointing to that path.
+Context is managed by [`pi-fold`](https://github.com/shaneconner/fold), pinned by the workflow's `PI_FOLD_VERSION` and installed and cached by version before the agent starts. At 80% of the window it folds the earliest completed tool batches into short code-generated summaries while the original stays in the session JSONL. The whole review is one unfinished user turn, and pi-fold treats that turn's first user message (the startup prompt and preloaded rules) as unfoldable; an integration test submits several consecutive folds with a prompt larger than 128 KiB and the last request still contains the full prompt. Whether preloaded review material can be folded is not separately verified. Folding calls no model, so there is no slow summary request like native compaction: PR #129's self-review once triggered native compaction at 256K, the summary request ran 58 seconds and failed, and the whole round was lost. Pi's native `read` tool still enforces its own 2,000-line and 50 KiB limits before pi-fold runs, without saving omitted text in `pi-fold-evidence/`: when a multi-line read stops at 2,000 lines or 50 KiB, `read` returns a continuation offset so the caller can read the original file from that offset; when the first requested line itself exceeds 50 KiB (for example, a minified JSON file), `read` returns neither that line nor an offset and directs the caller to read the original file with another tool or command. Since `pi-fold@4.3.3`, pi-fold no longer applies its earlier 16 KiB cut on top of `read`; it cuts a tool result only if the returned result exceeds a quarter of the window (or preserves bash output that Pi itself truncated), writing that full tool output to `pi-fold-evidence/` in the session directory with a plain truncation notice pointing to that path.
 
 Pi settings `compaction.enabled` and the action's `auto_compaction` stay `true`: pi-fold folds before the compaction threshold, and native compaction only catches overflow left after folding. When native compaction fails, `review-runtime` prints the failure reason first and then aborts the round.
 
@@ -241,23 +241,31 @@ The agent's time budget is 9 minutes (`REVIEW_TIME_BUDGET_SECONDS=540`); the `Ru
 After changing request recovery, summary boundaries, or the pinned Pi Action version, run isolated acceptance against the exact SDK version resolved by the workflow's pinned Action besides the regular tests. The test checks the Action tag and its lockfile's `@earendil-works/pi-coding-agent` version before running, connects only to a local mock HTTP/SSE server, and covers real auto-compaction, in-stream recovery, and session persistence without calling a model API or adding production dependencies:
 
 ```bash
-pi_sdk_check_dir="$(mktemp -d)"
-action_tag="$(sed -n 's/.*shaftoe\/pi-coding-agent-action@\(v[^[:space:]]*\).*/\1/p' .github/workflows/review-execution.yml)"
-git clone --depth=1 --branch "$action_tag" https://github.com/shaftoe/pi-coding-agent-action.git "$pi_sdk_check_dir/action"
-pi_sdk_version="$(node -e "import('node:fs').then(async fs => { const { parseAllDocuments } = await import('yaml'); const lock = parseAllDocuments(fs.readFileSync(process.argv[1], 'utf8')).map(d => d.toJS()).find(d => d?.importers?.['.']?.dependencies?.['@earendil-works/pi-coding-agent']); console.log(lock.importers['.'].dependencies['@earendil-works/pi-coding-agent'].version.split('(')[0]); })" "$pi_sdk_check_dir/action/pnpm-lock.yaml")"
-npm install --prefix "$pi_sdk_check_dir/sdk" --ignore-scripts --no-audit --no-fund "@earendil-works/pi-coding-agent@$pi_sdk_version"
-PI_ACTION_DIRECTORY="$pi_sdk_check_dir/action" PI_SDK_DIRECTORY="$pi_sdk_check_dir/sdk/node_modules/@earendil-works/pi-coding-agent" pnpm exec tsx --test test/pi-runtime.integration.ts
-rm -rf "$pi_sdk_check_dir"
+(
+  set -euo pipefail
+  pi_sdk_check_dir="$(mktemp -d)"
+  trap 'rm -rf "$pi_sdk_check_dir"' EXIT
+  action_tag="$(node -e "import('node:fs').then(async fs => { const { parse } = await import('yaml'); const wf = parse(fs.readFileSync('.github/workflows/review-execution.yml', 'utf8')); const uses = wf.jobs.review.steps.find(s => s.id === 'pi-review').uses; const m = /^shaftoe\/pi-coding-agent-action@(v[^@\s]+)$/.exec(uses); if (!m) throw new Error('Unexpected Action pin: ' + uses); console.log(m[1]); })")"
+  git clone --depth=1 --branch "$action_tag" https://github.com/shaftoe/pi-coding-agent-action.git "$pi_sdk_check_dir/action"
+  pi_sdk_version="$(node -e "import('node:fs').then(async fs => { const { parseAllDocuments } = await import('yaml'); const lock = parseAllDocuments(fs.readFileSync(process.argv[1], 'utf8')).map(d => d.toJS()).find(d => d?.importers?.['.']?.dependencies?.['@earendil-works/pi-coding-agent']); console.log(lock.importers['.'].dependencies['@earendil-works/pi-coding-agent'].version.split('(')[0]); })" "$pi_sdk_check_dir/action/pnpm-lock.yaml")"
+  npm install --prefix "$pi_sdk_check_dir/sdk" --ignore-scripts --no-audit --no-fund "@earendil-works/pi-coding-agent@$pi_sdk_version"
+  PI_ACTION_DIRECTORY="$pi_sdk_check_dir/action" PI_SDK_DIRECTORY="$pi_sdk_check_dir/sdk/node_modules/@earendil-works/pi-coding-agent" pnpm exec tsx --test test/pi-runtime.integration.ts
+)
 ```
 
 After changing the pi-fold version, extension load order, or window configuration, verify real loading, folding, and session persistence with the action's release artifact. The test has a mock model read evidence repeatedly to push the window past the threshold and confirms several consecutive folds, no summary request, and the full startup prompt still in the window:
 
 ```bash
-pi_fold_check_dir="$(mktemp -d)"
-git clone --depth=1 --branch v2.31.0 https://github.com/shaftoe/pi-coding-agent-action.git "$pi_fold_check_dir/action"
-npm install --prefix "$pi_fold_check_dir/extensions" --ignore-scripts --no-audit --no-fund --no-package-lock --legacy-peer-deps pi-fold@4.3.3
-PI_ACTION_DIRECTORY="$pi_fold_check_dir/action" PI_FOLD_DIRECTORY="$pi_fold_check_dir/extensions" pnpm exec tsx --test test/pi-fold.integration.ts
-rm -rf "$pi_fold_check_dir"
+(
+  set -euo pipefail
+  pi_fold_check_dir="$(mktemp -d)"
+  trap 'rm -rf "$pi_fold_check_dir"' EXIT
+  workflow_pins="$(node -e "import('node:fs').then(async fs => { const { parse } = await import('yaml'); const wf = parse(fs.readFileSync('.github/workflows/review-execution.yml', 'utf8')); const uses = wf.jobs.review.steps.find(s => s.id === 'pi-review').uses; const m = /^shaftoe\/pi-coding-agent-action@(v[^@\s]+)$/.exec(uses); if (!m || !wf.env.PI_FOLD_VERSION) throw new Error('Missing workflow pins'); console.log(m[1], wf.env.PI_FOLD_VERSION); })")"
+  read -r action_tag pi_fold_version <<< "$workflow_pins"
+  git clone --depth=1 --branch "$action_tag" https://github.com/shaftoe/pi-coding-agent-action.git "$pi_fold_check_dir/action"
+  npm install --prefix "$pi_fold_check_dir/extensions" --ignore-scripts --no-audit --no-fund --no-package-lock --legacy-peer-deps "pi-fold@$pi_fold_version"
+  PI_ACTION_DIRECTORY="$pi_fold_check_dir/action" PI_FOLD_DIRECTORY="$pi_fold_check_dir/extensions" pnpm exec tsx --test test/pi-fold.integration.ts
+)
 ```
 
 With `export_session_jsonl` enabled, the action uses natively persisted sessions. Each run archives the raw JSONL under `~/.pi/agent/sessions/` (including fold and native compaction records) and `pi-fold-evidence/` as `review-session-<repository-id>-<pull>-<source>-<run>-<attempt>`, kept for 7 days. The upload runs after the agent succeeds, fails, or is cancelled, independent of the action finishing its export, so content already on disk survives exceptions or timeouts before export; content lost with the runner or never written cannot be recovered. Logs contain system messages, tool definitions, input, replies, tool results, and native compaction records for reconstructing the investigation. The archive excludes the parent `auth.json` and runtime configuration. The first turn also logs `[review-cache-prefix]` hashes of the fixed prefix, tools, system messages, and rules, without bodies, to locate cross-run differences quickly. With unchanged rules and tool configuration, extra material sits after the fixed rules and cannot change the prefix before the fixed breakpoint.
