@@ -46,6 +46,45 @@ function findProcessEnvMutations(filename: string, text: string): string[] {
   return violations;
 }
 
+const forbiddenGlobalIo = new Set(['fetch', 'WebSocket', 'XMLHttpRequest', 'EventSource', 'require']);
+const globalHosts = new Set(['globalThis', 'global']);
+
+function findPureGlobalIo(filename: string, text: string): string[] {
+  const source = ts.createSourceFile(filename, text, ts.ScriptTarget.ES2022, true);
+  const violations: string[] = [];
+  const staticKey = (expr: ts.Expression) =>
+    ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr) ? expr.text : null;
+
+  const visit = (node: ts.Node) => {
+    if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression)) {
+      if (globalHosts.has(node.expression.text) && forbiddenGlobalIo.has(node.name.text)) {
+        violations.push(`${node.expression.text}.${node.name.text}`);
+      } else if (node.expression.text === 'process' && node.name.text === 'getBuiltinModule') {
+        violations.push('process.getBuiltinModule');
+      }
+    } else if (ts.isElementAccessExpression(node) && ts.isIdentifier(node.expression)) {
+      const key = staticKey(node.argumentExpression);
+      if (key && ((globalHosts.has(node.expression.text) && forbiddenGlobalIo.has(key))
+        || (node.expression.text === 'process' && key === 'getBuiltinModule'))) {
+        violations.push(`${node.expression.text}[${JSON.stringify(key)}]`);
+      }
+    } else if (ts.isIdentifier(node) && forbiddenGlobalIo.has(node.text)) {
+      const parent = node.parent;
+      const isNonValueName = (ts.isPropertyAccessExpression(parent) && parent.name === node)
+        || (ts.isPropertyAssignment(parent) && parent.name === node)
+        || (ts.isPropertySignature(parent) && parent.name === node)
+        || (ts.isMethodSignature(parent) && parent.name === node)
+        || (ts.isMethodDeclaration(parent) && parent.name === node);
+      if (!isNonValueName) violations.push(`global ${node.text}`);
+    } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+      violations.push('dynamic import()');
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return violations;
+}
+
 const rawFileEntrypoint = /import\.meta\.url\s*===?\s*(?:`|['"])file:\/\/|(?:`file:\/\/[^`]*`|['"]file:\/\/[^'"]*['"]\s*\+[^;\n]+)\s*===?\s*import\.meta\.url/;
 
 function findCanonicalViolations(baseDir: string, dirs: string[]): string[] {
@@ -125,7 +164,7 @@ test('dependency-cruiser rules reject cycles, unclassified scripts, layer invers
   assert.ok((await runCruise()).includes('scripts-orphan-must-be-classified'));
   rmSync(path.join(dir, 'scripts/publish-github-review.ts'));
 
-  // review-render may import pure helpers but cannot perform direct or transitive I/O.
+  // review-render may import pure helpers but cannot perform direct, transitive, or global I/O.
   writeFileSync(path.join(dir, 'scripts/write-review-input.ts'), 'import { writeFileSync } from "node:fs";\nexport const save = () => writeFileSync("x", "y");\n');
   writeFileSync(path.join(dir, 'scripts/review-render.ts'), 'import { text } from "./review-language.ts";\nexport const render = () => text();\n');
   assert.deepEqual(await runCruise(), []);
@@ -133,18 +172,40 @@ test('dependency-cruiser rules reject cycles, unclassified scripts, layer invers
   assert.ok((await runCruise()).includes('pure-modules-no-io'));
   writeFileSync(path.join(dir, 'scripts/review-render.ts'), 'import { save } from "./write-review-input.ts";\nexport const render = () => save();\n');
   assert.ok((await runCruise()).includes('pure-modules-only-pure'));
+
+  // All pure modules must also avoid unimported global I/O such as fetch, WebSocket, or process.getBuiltinModule.
+  const purePattern = new RegExp(String(depcruiseConfig.forbidden!.find(r => r.name === 'pure-modules-no-io')!.from.path));
+  for (const file of listTs(root, 'scripts').filter(f => purePattern.test(f))) {
+    assert.deepEqual(findPureGlobalIo(file, readFileSync(path.join(root, file), 'utf8')), [], `${file} must not use global I/O`);
+  }
+  assert.ok(findPureGlobalIo('review-render.ts', 'export function buildFooter(url: string) { void fetch(url); return url; }').length > 0);
+  assert.ok(findPureGlobalIo('review-render.ts', 'export const probe = (url: string) => globalThis.fetch(url);').length > 0);
+  assert.ok(findPureGlobalIo('review-render.ts', 'export const mod = () => process.getBuiltinModule("node:fs");').length > 0);
+  assert.deepEqual(findPureGlobalIo('review-render.ts', 'export const buildFooter = (url: string) => `[Workspace](${url})`;'), []);
 });
 
 test('workflow Check creation and workspace artifact names share review-protocol.ts with recovery readers', async (t) => {
   const workflow = parse(readFileSync(path.join(root, '.github/workflows/review-execution.yml'), 'utf8'));
-  const steps = workflow.jobs.review.steps as Array<{ id?: string; with?: Record<string, string> }>;
+  const steps = workflow.jobs.review.steps as Array<{ id?: string; env?: Record<string, string>; with?: Record<string, string> }>;
   const reviewCheck = steps.find(step => step.id === 'review-check')!;
   const archive = steps.find(step => step.id === 'review-workspace')!;
   const workspace = mkdtempSync(path.join(tmpdir(), 'arch-workflow-'));
   t.after(() => rmSync(workspace, { recursive: true, force: true }));
   symlinkSync(root, path.join(workspace, 'control'), 'dir');
 
+  const evalWorkflowExpr = (template: string, context: Record<string, unknown>) =>
+    template.replace(/\$\{\{\s*(.+?)\s*\}\}/g, (_, expr: string) =>
+      String(runInNewContext(expr.replace(/steps\.([\w-]+)\./g, 'steps["$1"].'), context)));
+
   const base = 'a'.repeat(40), head = 'b'.repeat(40);
+  const workflowContext = {
+    inputs: { repository: 'owner/repo', repository_id: '1', pull_number: '7', trigger_source: 'automatic' },
+    steps: { snapshot: { outputs: { base_sha: base, head_sha: head } } },
+    github: { run_id: '99', run_attempt: '2' },
+  };
+  const stepEnv = Object.fromEntries(
+    Object.entries(reviewCheck.env ?? {}).map(([k, v]) => [k, evalWorkflowExpr(v, workflowContext)]),
+  );
   const outputs: Record<string, string> = {};
   let createdCheck: Record<string, unknown> | undefined;
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
@@ -152,8 +213,7 @@ test('workflow Check creation and workspace artifact names share review-protocol
     {
       env: {
         GITHUB_WORKSPACE: workspace, GITHUB_SERVER_URL: 'https://github.com', GITHUB_REPOSITORY: 'control/review',
-        GITHUB_RUN_ID: '99', REPOSITORY: 'owner/repo', REPOSITORY_ID: '1', PULL_NUMBER: '7',
-        BASE_SHA: base, HEAD_SHA: head, TRIGGER_SOURCE: 'automatic', REVIEW_RUN_ID: '99', REVIEW_RUN_ATTEMPT: '2', REVIEW_LANGUAGE: 'en',
+        GITHUB_RUN_ID: '99', REVIEW_LANGUAGE: 'en', ...stepEnv,
       },
     },
     { setOutput: (name: string, value: string) => { outputs[name] = value; } },
@@ -161,13 +221,13 @@ test('workflow Check creation and workspace artifact names share review-protocol
   );
 
   assert.equal(createdCheck?.name, auditCheckName);
+  assert.equal(createdCheck?.head_sha, head);
   assert.deepEqual(
     matchAutomaticCheckRun(createdCheck?.external_id, { repositoryId: '1', pullNumber: '7', headSha: head, baseSha: base }),
     { id: '99', attempt: '2', baseSha: base },
   );
-  const expr = archive.with!.name.match(/^\$\{\{ (.+?) \}\}$/)![1];
   for (const [outcome, published] of [['success', true], ['failure', false]] as const) {
-    const name = runInNewContext(expr.replace(/steps\.([\w-]+)\./g, 'steps["$1"].'), {
+    const name = evalWorkflowExpr(archive.with!.name, {
       steps: { 'publish-review': { outcome }, 'review-check': { outputs } },
     });
     assert.equal(name, workspaceArtifactName({ published, repositoryId: '1', pullNumber: '7', source: 'automatic', runId: '99', runAttempt: '2' }));
