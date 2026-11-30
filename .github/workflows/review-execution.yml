@@ -310,33 +310,6 @@ jobs:
             "compaction": { "enabled": true }
           }
           JSON
-          jq -n --arg model "$REVIEW_AGENT_MODEL" \
-            --argjson explicit_cache "${REVIEW_EXPLICIT_PROMPT_CACHE:-false}" '
-            if ($explicit_cache | type) != "boolean" then
-              error("REVIEW_EXPLICIT_PROMPT_CACHE must be true or false")
-            else {
-              providers: {
-                openai: {
-                  modelOverrides: { ($model): {
-                    reasoning: true,
-                    input: ["text", "image"],
-                    contextWindow: 272000,
-                    # Input and output share a 272k window; per-call output stays capped at 25k.
-                    maxTokens: 25000,
-                    thinkingLevelMap: {
-                      off: "none",
-                      minimal: null,
-                      low: "low",
-                      medium: "medium",
-                      high: "high",
-                      xhigh: "xhigh",
-                      max: "max"
-                    },
-                    compat: { supportsStrictMode: true, supportsExplicitPromptCacheMode: $explicit_cache }
-                  }}
-                }
-              }
-            } end' > "$HOME/.pi/agent/models.json"
           PI_MODELS_PATH="$HOME/.pi/agent/models.json" node control/scripts/configure-review-fast-mode.ts
 
       - name: Run Pi review
