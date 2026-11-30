@@ -224,7 +224,7 @@ The `check token` creates the Check before Pi starts. The publisher uses the sea
 
 Before the agent starts, the review job checks that `rg` (ripgrep) is available; if missing it installs it through the Ubuntu package manager, otherwise reuses it, and runs `rg --version` to verify. Installation or verification failure stops the round so the agent never retries during investigation for a missing search command.
 
-The review job uses Pi's native retry: `retry.baseDelayMs: 15000`, waiting 15, 30, and 60 seconds between consecutive retries, with everything else at the defaults of Pi 1.3.0 bundled in the current action. The central model window is `272000`, shared by input and output, with a per-call output limit of `25000`. Startup material preloading uses the same window for its budget.
+The review job uses Pi's native retry: `retry.baseDelayMs: 15000`, waiting 15, 30, and 60 seconds between consecutive retries, with everything else at the defaults of Pi 1.3.0 bundled in the current action. The central model window is `272000`, shared by input and output, with a per-call output limit of `25000`. Startup material preloading takes at most 64K `o200k_base` tokens, and never more than half the window. Some providers count about twice the `o200k_base` estimate for the same text; the fixed cap keeps the first request well inside the window there.
 
 Preparation assembles the trusted rules in a runner temporary file. The Action receives its path and a short kickoff message. The review-input extension loads the rules into the first user message before Pi budgets the rest of the input. This keeps the rules out of the process environment, where a single entry on the Linux runner is limited to 128 KiB.
 
