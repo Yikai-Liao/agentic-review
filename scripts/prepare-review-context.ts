@@ -41,6 +41,7 @@ async function restoreRequestedWorkspace(repositoryId: string, pull: string, dir
   const automatic = process.env.REVIEW_TRIGGER_SOURCE === 'automatic';
   // Explicit reruns continue a published partial audit; ordinary automatic events keep checkpoint-based preparation.
   if (process.env.REVIEW_TRIGGER_SOURCE !== 'pr_comment' && (!automatic || required('GITHUB_RUN_ATTEMPT') === '1')) return null;
+  let partial = false;
   const previous = await findLatestReviewWorkspace({
     repositoryId, pullNumber: pull, controlRepository: required('GITHUB_REPOSITORY'), token: required('CONTROL_TOKEN'),
     currentRun: `${required('GITHUB_RUN_ID')}:${required('GITHUB_RUN_ATTEMPT')}`, api: process.env.GITHUB_API_URL,
@@ -50,13 +51,17 @@ async function restoreRequestedWorkspace(repositoryId: string, pull: string, dir
       await downloadWorkspace(workspace.runId, `${prefix}-${repositoryId}-${pull}-${workspace.source}-${workspace.runId}-${workspace.runAttempt}`, directory);
       if (!automatic) return true;
       const coverage = parseReviewCoverage(JSON.parse(await readFile(path.join(directory, 'review-coverage.json'), 'utf8')));
-      if (coverage.request.base_sha === snapshot.baseSha && coverage.request.head_sha === snapshot.headSha
-        && pendingCoverage(coverage, inventoryDigest(coverage.ledger.map(entry => entry.path))).length) return true;
+      if (coverage.request.base_sha === snapshot.baseSha && coverage.request.head_sha === snapshot.headSha) {
+        partial = pendingCoverage(coverage, inventoryDigest(coverage.ledger.map(entry => entry.path))).length > 0;
+        return true;
+      }
       await rm(directory, { recursive: true });
       return false;
     },
   });
-  if (previous) await exec('chmod', ['-R', 'a-w', directory]);
+  // A newer complete publication stops older partial recovery; only a successful Check can restore it as a checkpoint.
+  if (!previous || (automatic && !partial)) return null;
+  await exec('chmod', ['-R', 'a-w', directory]);
   return previous;
 }
 
@@ -139,8 +144,6 @@ export async function main() {
   ]);
   process.env.REVIEW_PREVIOUS_WORKSPACE_PATH = checkpoint ? previousAudit : '';
   process.env.REVIEW_CHECKPOINT_HEAD = checkpoint?.headSha ?? '';
-  // Validated full coverage of this snapshot supersedes partial carry-over.
-  if (inputs.trigger_source === 'automatic' && checkpoint?.headSha === snapshot.headSha) process.env.REVIEW_PREVIOUS_REQUEST_WORKSPACE_PATH = '';
   const currentDiscussion = await discussion;
   if (currentDiscussion.status === 'rejected') throw currentDiscussion.reason;
   await prepareReviewInput(snapshot, currentDiscussion.value);

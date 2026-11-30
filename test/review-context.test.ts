@@ -108,7 +108,7 @@ if(args[0]==='run' && args[1]==='download') {
   const source = name.includes('-pr_comment-') ? process.env.FIXTURE_REQUESTED
     : name.endsWith('-30-1') ? process.env.FIXTURE_DRAFT
     : name.endsWith('-50-1') ? process.env.FIXTURE_OTHER
-    : name.endsWith('-10-2') ? process.env.FIXTURE_CHECKPOINT : process.env.FIXTURE_AUDIT;
+    : process.env.FIXTURE_CHECKPOINT && name.endsWith('-10-'+process.env.FIXTURE_CHECKPOINT_ATTEMPT) ? process.env.FIXTURE_CHECKPOINT : process.env.FIXTURE_AUDIT;
   fs.cpSync(source,directory,{recursive:true});
 } else if(args[0]==='api') {
   if(process.env.GH_TOKEN!=='target-readonly') throw Error('incorrect discussion token');
@@ -193,30 +193,30 @@ for (const [unfinished, changed, newer] of [
   assert.match(await readFile(f.outputs, 'utf8'), /^checkpoint_head=$/m);
 });
 
-test('An exact-snapshot successful checkpoint supersedes an older partial attempt', async t => {
+for (const checkpointAttempt of ['1', '2']) test(`The latest published snapshot wins: successful attempt=${checkpointAttempt}`, async t => {
   const f = await fixture(t, 'automatic');
   const file = path.join(f.previous, 'review-coverage.json');
   const complete = JSON.parse(await readFile(file, 'utf8'));
   complete.request.head_sha = f.head;
-  complete.request.run_attempt = '2';
+  complete.request.run_attempt = checkpointAttempt;
   complete.scope.ranges[0].comparison_end = f.head;
   complete.ledger = [{ path: 'auth.ts', status: 'complete' }, { path: 'view.ts', status: 'complete' }];
   const checkpoint = path.join(f.temporary, 'checkpoint');
   await cp(f.previous, checkpoint, { recursive: true });
   await writeFile(path.join(checkpoint, 'review-coverage.json'), JSON.stringify(complete));
   await writeFile(file, JSON.stringify({ ...complete, complete_audit: false,
-    request: { ...complete.request, run_attempt: '1' },
+    request: { ...complete.request, run_attempt: checkpointAttempt === '1' ? '2' : '1' },
     ledger: [{ path: 'auth.ts', status: 'complete' }, { path: 'view.ts', status: 'pending' }],
   }));
   f.history.head = f.head;
-  f.history.attempt = '2';
+  f.history.attempt = checkpointAttempt;
   f.requestArtifacts.splice(0, f.requestArtifacts.length,
     { ...f.artifact('review-completed-workspace-1-7-automatic-10-2'), created_at: '2026-11-02T00:00:00Z' },
     f.artifact('review-completed-workspace-1-7-automatic-10-1'));
-  await f.prepare({ GITHUB_RUN_ID: '10', GITHUB_RUN_ATTEMPT: '3', FIXTURE_CHECKPOINT: checkpoint });
+  await f.prepare({ GITHUB_RUN_ID: '10', GITHUB_RUN_ATTEMPT: '3', FIXTURE_CHECKPOINT: checkpoint, FIXTURE_CHECKPOINT_ATTEMPT: checkpointAttempt });
   const manifest = JSON.parse(await readFile(path.join(f.workspace, 'review-workspace/resume-manifest.json'), 'utf8'));
   assert.equal(manifest.inherited_from_run, '10:2');
-  assert.deepEqual(manifest.pending_files, []);
+  assert.deepEqual(manifest.pending_files, checkpointAttempt === '2' ? [] : ['view.ts']);
 });
 
 for (const source of ['automatic', 'pr_comment', 'thread'] as const) test(`Full preparation entry: ${source} restores the right scope, reuses the snapshot, and delivers usable input`, async t => {
