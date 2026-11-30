@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { type CommandRunner } from '../scripts/git.ts';
 import { prepareReviewInput } from '../scripts/prepare-review-input.ts';
-import { buildReviewRequest, initialReviewCoverage } from '../scripts/review-request.ts';
+import { buildReviewRequest, initialReviewCoverage } from '../scripts/review-coverage.ts';
 import { readDiscussion } from '../scripts/refresh-review-discussion.ts';
 
 async function main(run: CommandRunner) {

@@ -119,3 +119,29 @@ test('foundation modules stay low-level with no upward imports into domain or or
     );
   }
 });
+
+test('production TypeScript module graph has no circular dependencies (static or dynamic)', () => {
+  const graph = new Map(productionFiles.map(file => [file, collectLocalImports(file)]));
+  const state = new Map<string, 'visiting' | 'visited'>();
+  const stack: string[] = [];
+  const cycles: string[] = [];
+
+  const dfs = (node: string) => {
+    state.set(node, 'visiting');
+    stack.push(node);
+    for (const next of graph.get(node) ?? []) {
+      if (state.get(next) === 'visiting') {
+        cycles.push([...stack.slice(stack.indexOf(next)), next].join(' -> '));
+      } else if (!state.has(next) && graph.has(next)) {
+        dfs(next);
+      }
+    }
+    stack.pop();
+    state.set(node, 'visited');
+  };
+
+  for (const file of productionFiles) {
+    if (!state.has(file)) dfs(file);
+  }
+  assert.deepEqual(cycles, [], `Circular dependencies found:\n${cycles.join('\n')}`);
+});

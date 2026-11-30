@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { loadReviewPrompt } from '../scripts/load-review-prompt.ts';
-import { buildReviewRequest, initialReviewCoverage } from '../scripts/review-request.ts';
+import { buildReviewRequest, initialReviewCoverage } from '../scripts/review-coverage.ts';
 import { prepareReviewInput } from '../scripts/prepare-review-input.ts';
 import { reviewInputContext } from '../scripts/write-review-input.ts';
 

@@ -7,7 +7,7 @@ import { groupReviewThreads, readDiscussion, type DiscussionBaseline } from './r
 import { requiredEnv } from './review-protocol.ts';
 import type { SourceAttribution } from './attribute-review-sources.ts';
 import { prepareReviewWorkspace } from './prepare-review-workspace.ts';
-import type { ReviewProgress } from './review-request.ts';
+import type { ReviewProgress } from './review-coverage.ts';
 import type { ReviewSnapshot } from './resolve-review-snapshot.ts';
 import { writeReviewInput, type ReviewMaterial } from './write-review-input.ts';
 

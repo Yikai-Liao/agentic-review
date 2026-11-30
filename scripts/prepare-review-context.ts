@@ -3,14 +3,23 @@ import { appendFile, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { main as attributeSources } from './attribute-review-sources.ts';
+import { main as attributeSources, type SourceAttribution } from './attribute-review-sources.ts';
 import { findAutomaticReviewAttempts, main as findCheckpoint } from './find-review-checkpoint.ts';
 import { findLatestReviewWorkspace } from './find-review-request.ts';
+import { gitMergeBase } from './git.ts';
 import { main as prepareAssociations } from './list-review-associations.ts';
 import { prepareReviewInput } from './prepare-review-input.ts';
 import { checkoutReviewTarget, fetchReviewCommits, prepareReviewBase } from './prepare-review-sources.ts';
-import { parseReviewCoverage, validateAuditCheckpoint, validateCoverageCompletion, inventoryDigest, pendingCoverage } from './review-coverage.ts';
-import { main as persistRequest } from './review-request.ts';
+import {
+  buildReviewRequest,
+  inventoryDigest,
+  loadPreviousRequestCoverage,
+  parseReviewCoverage,
+  pendingCoverage,
+  sealReviewContext,
+  validateAuditCheckpoint,
+  validateCoverageCompletion,
+} from './review-coverage.ts';
 import { readDiscussion } from './refresh-review-discussion.ts';
 import { validateReviewTrigger } from './validate-review-trigger.ts';
 import { loadReviewPrompt } from './load-review-prompt.ts';
@@ -137,15 +146,47 @@ export async function main() {
     REVIEW_PREVIOUS_RUN_ID: previous?.runId ?? '', REVIEW_PREVIOUS_RUN_ATTEMPT: previous?.runAttempt ?? '',
     REVIEW_PREVIOUS_SOURCE: previous?.source ?? '', REVIEW_PREVIOUS_PUBLISHED: String(previous?.published ?? false),
   });
+  let previousCoverage = null;
   if (previous) {
-    const coverage = parseReviewCoverage(JSON.parse(await readFile(path.join(previousRequest, 'review-coverage.json'), 'utf8')));
+    previousCoverage = await loadPreviousRequestCoverage({
+      previousPath: previousRequest,
+      repository: inputs.repository,
+      pullNumber: Number(inputs.pull_number),
+      runId: previous.runId,
+      runAttempt: previous.runAttempt,
+      source: previous.source,
+      published: previous.published,
+    });
     // An explicit request's old range may belong to another history; fetch versions per records, keeping failed scope and reverted changes.
-    const ranges = coverage.scope?.ranges ?? coverage.default_plan?.ranges ?? [];
+    const ranges = previousCoverage.scope?.ranges ?? previousCoverage.default_plan?.ranges ?? [];
     await fetchReviewCommits(target, ranges.flatMap(range => [range.comparison_start, range.comparison_end]));
   }
   // Source attribution finishes before the request is persisted: it is written into trusted context, so the agent cannot rewrite source-reviewed files.
   await attributeSources();
-  await persistRequest();
+  const attribution = JSON.parse(await readFile(process.env.REVIEW_ATTRIBUTION_PATH!, 'utf8')) as SourceAttribution;
+  const comparisonStart = await gitMergeBase(target, snapshot.baseSha, snapshot.headSha);
+  const request = buildReviewRequest({
+    source: inputs.trigger_source,
+    commentId: inputs.comment_id,
+    rootCommentId: inputs.comment_root_id,
+    text: inputs.comment_body,
+    repository: inputs.repository,
+    pullNumber: Number(inputs.pull_number),
+    baseSha: snapshot.baseSha,
+    headSha: snapshot.headSha,
+    comparisonStart,
+    runId: required('GITHUB_RUN_ID'),
+    runAttempt: process.env.GITHUB_RUN_ATTEMPT,
+  });
+  await sealReviewContext({
+    request,
+    targetPath: target,
+    contextPath: process.env.REVIEW_CONTEXT_PATH!,
+    progressPath: process.env.REVIEW_PROGRESS_PATH!,
+    sourceReviewed: attribution.reviewed,
+    previous: previousCoverage,
+    outputPath: required('GITHUB_OUTPUT'),
+  });
   const [checkpoint] = await Promise.all([
     restoreCheckpoint(inputs.repository_id!, inputs.pull_number!, snapshot, previousAudit),
     prepareAssociations(), prepareReviewBase(target, base, snapshot.baseSha),

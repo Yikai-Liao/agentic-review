@@ -1,9 +1,8 @@
 import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { inventoryDigest, parseReviewProgress } from './review-coverage.ts';
+import { buildReviewRequest, inventoryDigest, parseReviewProgress, persistReviewCoverage } from './review-coverage.ts';
 import { isMainModule, requiredEnv } from './review-protocol.ts';
-import { buildReviewRequest, persistReviewCoverage } from './review-request.ts';
 
 // After the agent ends, assemble the pre-sealed context and agent progress into a history record.
 // Full coverage is not required: failed or interrupted reviews must still leave a recoverable scope.

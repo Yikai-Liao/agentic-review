@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { access, appendFile, readFile, writeFile } from 'node:fs/promises';
 import { defaultGithubApi, githubPaginate, githubRequest } from './github-api.ts';
 import { createPublication, finishPublication, publicationSummary, type PublicationOperation } from './publication.ts';
-import { parseReviewCoverage, pendingCoverage } from './review-coverage.ts';
+import { assertRequestReplyMatchesSource, parseReviewCoverage, pendingCoverage, persistReviewCoverage } from './review-coverage.ts';
 import { isMainModule, matchAutomaticCheckRun, repositoryPattern, requiredEnv, shaPattern } from './review-protocol.ts';
 import { findingLabels, parseReviewResult, threadStatuses, type FindingLabel, type ReviewResult } from './review-result.ts';
 import { parseReviewUsage, reviewMetadataStart, reviewMetadataEnd, type ReviewUsage } from './review-usage.ts';
@@ -600,8 +600,7 @@ export async function main() {
     // The request is bound by the preparation step of the same trusted job; the publication target never comes from the model result.
     const request = coverage.request;
     if (!coverage.scope) throw new Error('Missing published review scope');
-    if (request.source === 'thread' && !result.request_reply) throw new Error('Thread review must include request_reply');
-    if (request.source !== 'thread' && result.request_reply !== null) throw new Error('Non-thread review cannot include request_reply');
+    assertRequestReplyMatchesSource(request.source, result.request_reply);
     const pending = pendingCoverage(coverage, requiredEnv('REVIEW_INVENTORY_DIGEST'));
     const total = coverage.ledger.filter((entry) => entry.status !== 'out_of_scope' || coverage.scope!.mode === 'full').length;
     const sourceReviewed = coverage.ledger.filter((entry) => entry.status === 'source_reviewed').length;
@@ -664,11 +663,11 @@ export async function main() {
     } : undefined,
     saveCoverage: input.status === 'succeeded' ? async (complete) => {
       const { coverage, coveragePath, pending } = input.value!;
-      await writeFile(coveragePath, `${JSON.stringify({
+      await persistReviewCoverage(coveragePath, {
         ...coverage, status: complete ? 'published' : 'draft',
         complete_audit: complete && !pending.length && coverage.request.source === 'automatic' && coverage.scope!.mode === 'full',
         updated_at: new Date().toISOString(),
-      })}\n`, { encoding: 'utf8', mode: 0o600 });
+      });
     } : undefined,
   });
   const summary = publicationSummary(report.operations, reviewText(language, '发布', 'Publication'), language);
