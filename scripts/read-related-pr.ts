@@ -1,6 +1,6 @@
 import { runCommand, type CommandRunner } from './git.ts';
 import { readDiscussion } from './refresh-review-discussion.ts';
-import { isMainModule } from './review-protocol.ts';
+import { isMainModule } from './cli.ts';
 
 // gh pr view --comments omits inline comments and replies; reuse the current PR's full paginated reading.
 export async function main(

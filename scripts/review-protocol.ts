@@ -1,5 +1,3 @@
-import { pathToFileURL } from 'node:url';
-
 export const shaPattern = /^[0-9a-f]{40}$/;
 export const repositoryPattern = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/;
 export const auditCheckName = 'Agentic Review / audit';
@@ -10,15 +8,6 @@ export type ReviewSource = (typeof reviewSources)[number];
 
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
-
-export function requiredEnv(name: string): string {
-  const value = process.env[name];
-  if (!value) throw new Error(`Missing ${name}`);
-  return value;
-}
-
-export const isMainModule = (metaUrl: string) =>
-  Boolean(process.argv[1]) && metaUrl === pathToFileURL(process.argv[1]).href;
 
 export const reviewCheckName = (source: string) => (source === 'automatic' ? auditCheckName : requestedCheckName);
 

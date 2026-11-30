@@ -18,7 +18,8 @@ import {
   pendingCoverage, sealReviewContext, validateAuditCheckpoint, validateCoverageCompletion,
 } from './review-coverage.ts';
 import { parseReviewLanguage } from './review-language.ts';
-import { isMainModule, requiredEnv, workspaceArtifactName } from './review-protocol.ts';
+import { isMainModule, requiredEnv } from './cli.ts';
+import { workspaceArtifactName } from './review-protocol.ts';
 import { validateReviewTrigger } from './validate-review-trigger.ts';
 
 const exec = promisify(execFile);

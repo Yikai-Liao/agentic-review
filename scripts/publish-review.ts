@@ -5,7 +5,8 @@ import { defaultGithubApi, githubPaginate, githubRequest } from './github-api.ts
 import { createPublication, finishPublication, publicationSummary } from './publication.ts';
 import { assertRequestReplyMatchesSource, parseReviewCoverage, pendingCoverage, persistReviewCoverage } from './review-coverage.ts';
 import { parseReviewLanguage, reviewText, statusLabelText, type ReviewLanguage } from './review-language.ts';
-import { isMainModule, matchAutomaticCheckRun, repositoryPattern, requiredEnv, shaPattern } from './review-protocol.ts';
+import { isMainModule, requiredEnv } from './cli.ts';
+import { matchAutomaticCheckRun, repositoryPattern, shaPattern } from './review-protocol.ts';
 import {
   automaticSummaryMarker, buildFooter, checkText, coverageNotice, isAutomaticSummary, isSuperseded,
   latestAutomaticSummary, metadataBlock, placeIndex, publicationTagPrefix, renderFinding, runLinkText,

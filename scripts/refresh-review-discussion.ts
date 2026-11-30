@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { runCommand, type CommandRunner } from './git.ts';
-import { isMainModule, repositoryPattern, requiredEnv } from './review-protocol.ts';
+import { isMainModule, requiredEnv } from './cli.ts';
+import { repositoryPattern } from './review-protocol.ts';
 import { reviewMetadataStart, reviewMetadataEnd } from './review-usage.ts';
 
 type RecordWithId = { id: number | string; [key: string]: unknown };

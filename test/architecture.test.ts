@@ -51,15 +51,13 @@ function findProcessEnvMutations(filename: string, text: string): string[] {
 }
 
 const forbiddenPureGlobals = new Set([
-  'fetch', 'WebSocket', 'XMLHttpRequest', 'EventSource', 'require', 'console',
+  'fetch', 'WebSocket', 'XMLHttpRequest', 'EventSource', 'require', 'console', 'process',
   'globalThis', 'global', 'window', 'self', 'setTimeout', 'setInterval', 'setImmediate', 'queueMicrotask', 'eval', 'Function',
 ]);
-const protocolProcessMembers = new Set(['env', 'argv']);
 
 function findPureGlobalIo(filename: string, text: string): string[] {
   const source = ts.createSourceFile(filename, text, ts.ScriptTarget.ES2022, true);
   const violations: string[] = [];
-  const allowProtocolProcess = filename === 'scripts/review-protocol.ts';
 
   const visit = (node: ts.Node) => {
     if (ts.isIdentifier(node)) {
@@ -71,10 +69,6 @@ function findPureGlobalIo(filename: string, text: string): string[] {
         || (ts.isMethodDeclaration(parent) && parent.name === node);
       if (!isNonValueName && forbiddenPureGlobals.has(node.text)) {
         violations.push(`global ${node.text}`);
-      } else if (!isNonValueName && node.text === 'process') {
-        const isAllowedProtocolRead = allowProtocolProcess
-          && ts.isPropertyAccessExpression(parent) && parent.expression === node && protocolProcessMembers.has(parent.name.text);
-        if (!isAllowedProtocolRead) violations.push('global process');
       }
     } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
       violations.push('dynamic import()');
@@ -165,12 +159,16 @@ test('dependency-cruiser rules reject cycles, unclassified scripts, layer invers
   assert.ok((await runCruise()).includes('scripts-orphan-must-be-classified'));
   rmSync(path.join(dir, 'scripts/publish-github-review.ts'));
 
-  // review-render may import pure helpers but cannot perform direct, transitive, or global I/O.
+  // review-render may import pure protocol/language helpers but cannot reach CLI env readers or direct/transitive I/O.
+  writeFileSync(path.join(dir, 'scripts/review-protocol.ts'), 'export const auditCheckName = "Agentic Review / audit";\n');
+  writeFileSync(path.join(dir, 'scripts/cli.ts'), 'export const requiredEnv = (k: string) => process.env[k] ?? "";\n');
   writeFileSync(path.join(dir, 'scripts/write-review-input.ts'), 'import { writeFileSync } from "node:fs";\nexport const save = () => writeFileSync("x", "y");\n');
-  writeFileSync(path.join(dir, 'scripts/review-render.ts'), 'import { text } from "./review-language.ts";\nexport const render = () => text();\n');
+  writeFileSync(path.join(dir, 'scripts/review-render.ts'), 'import { text } from "./review-language.ts";\nimport { auditCheckName } from "./review-protocol.ts";\nexport const render = () => text() + auditCheckName;\n');
   assert.deepEqual(await runCruise(), []);
   writeFileSync(path.join(dir, 'scripts/review-render.ts'), 'import { writeFile } from "node:fs/promises";\nexport const render = () => writeFile("x", "y");\n');
   assert.ok((await runCruise()).includes('pure-modules-no-io'));
+  writeFileSync(path.join(dir, 'scripts/review-render.ts'), 'import { requiredEnv } from "./cli.ts";\nexport const render = () => requiredEnv("REVIEW_LANGUAGE");\n');
+  assert.ok((await runCruise()).includes('pure-modules-only-pure'));
   writeFileSync(path.join(dir, 'scripts/review-render.ts'), 'import { save } from "./write-review-input.ts";\nexport const render = () => save();\n');
   assert.ok((await runCruise()).includes('pure-modules-only-pure'));
 
@@ -234,16 +232,18 @@ test('workflow Check creation and workspace artifact names share review-protocol
   const automatic = await runCheck('automatic');
   assert.throws(() => evalActionsExpr('${{ steps.snapshot.outputs["head_sha"] }}', automatic.workflowContext));
   assert.equal(automatic.createdCheck?.name, auditCheckName);
-  assert.equal(automatic.createdCheck?.head_sha, head);
   assert.deepEqual(
     matchAutomaticCheckRun(automatic.createdCheck?.external_id, { repositoryId: '1', pullNumber: '7', headSha: head, baseSha: base }),
     { id: '99', attempt: '2', baseSha: base },
   );
   for (const source of ['automatic', 'pr_comment', 'thread'] as const) {
     const run = source === 'automatic' ? automatic : await runCheck(source);
+    assert.equal(run.createdCheck?.owner, 'owner');
+    assert.equal(run.createdCheck?.repo, 'repo');
+    assert.equal(run.createdCheck?.head_sha, head);
+    assert.equal(run.createdCheck?.details_url, 'https://github.com/control/review/actions/runs/99');
     if (source !== 'automatic') {
       assert.equal(run.createdCheck?.name, 'Agentic Review / requested');
-      assert.equal(run.createdCheck?.head_sha, head);
       assert.equal(run.createdCheck?.external_id, `1:7:${base}:${head}:${source}:99:2`);
       assert.equal(matchAutomaticCheckRun(run.createdCheck?.external_id, { repositoryId: '1', pullNumber: '7', headSha: head, baseSha: base }), null);
     }

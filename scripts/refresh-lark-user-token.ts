@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { isMainModule, requiredEnv } from './review-protocol.ts';
+import { isMainModule, requiredEnv } from './cli.ts';
 
 type AppInput = {
   appId: string;

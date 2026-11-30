@@ -1,7 +1,7 @@
 import { appendFile } from 'node:fs/promises';
 import { main as assembleWorkspace } from './prepare-review-publication.ts';
 import { main as publishReview } from './publish-review.ts';
-import { isMainModule } from './review-protocol.ts';
+import { isMainModule } from './cli.ts';
 
 export async function main() {
   await assembleWorkspace();

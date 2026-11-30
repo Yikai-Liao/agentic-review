@@ -1,7 +1,8 @@
 import { appendFile, mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { defaultGithubApi, githubRequest } from './github-api.ts';
-import { isMainModule, reviewSources, shaPattern } from './review-protocol.ts';
+import { isMainModule } from './cli.ts';
+import { reviewSources, shaPattern } from './review-protocol.ts';
 
 export type ReviewSnapshot = { repository: string; pullNumber: string; baseSha: string; headSha: string; metadata: Record<string, unknown> };
 
