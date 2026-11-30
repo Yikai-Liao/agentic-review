@@ -85,13 +85,13 @@ export function reviewCheckMessages(language: ReviewLanguage) {
   return language === 'en' ? {
     in_progress: ['Agentic Review in progress', 'The review agent has started processing this PR.'],
     success: ['Agentic Review completed', 'The review is complete.'],
-    action_required: ['Agentic Review partially completed', `Reviewed {reviewed}/{total} files within the time budget and published the findings. The remaining {pending} files are listed in the review. A new PR comment request can continue the review, but will not update this Check. Push a new commit or rerun the automatic review to reassess this commit; it remains blocked until then.`],
+    action_required: ['Agentic Review partially completed', `Reviewed {reviewed}/{total} files within the time budget and published the findings. The remaining {pending} files are listed in the review. A new PR comment request can continue the review, but will not update this Check. Start a fresh automatic workflow dispatch on the same snapshot to continue saved progress and reassess this commit; it remains blocked until then.`],
     cancelled: ['Agentic Review cancelled', 'The review was cancelled. This commit remains blocked.'],
     failure: ['Agentic Review failed', 'The review or publication did not complete. Some results may have been published. See the Actions summary and publication report for details. This commit remains blocked.'],
   } : {
     in_progress: ['Agentic Review 正在审查', '中央 Review Agent 已开始处理当前 PR。'],
     success: ['Agentic Review 已完成', '审查已完成。'],
-    action_required: ['Agentic Review 部分完成', `时间预算内已审查 {reviewed}/{total} 个文件，结论已发布；其余 {pending} 个文件尚未审查，清单见 Review 正文。PR 评论区的评论请求可以接着审查剩余文件并发布结论，但不会更新本 Check；推送新提交或重新运行自动审查后才会重新评定，在此之前当前提交保持不可合并。`],
+    action_required: ['Agentic Review 部分完成', `时间预算内已审查 {reviewed}/{total} 个文件，结论已发布；其余 {pending} 个文件尚未审查，清单见 Review 正文。PR 评论区的评论请求可以接着审查剩余文件并发布结论，但不会更新本 Check；请为同一快照发起新的自动审查 workflow_dispatch，接续已保存进度并重新评定；在此之前当前提交保持不可合并。`],
     cancelled: ['Agentic Review 已取消', '该审查已取消，当前提交保持不可合并。'],
     failure: ['Agentic Review 执行失败', '审查或发布未全部完成；部分结果可能已经发布。失败明细见 Actions 运行摘要和 publication report，当前提交保持不可合并。'],
   };

@@ -52,9 +52,11 @@ test('English coverage notice, footer, and Check share the language, and partial
   assert.match(footer.details, /reasoning high.*Duration 1m 5s.*Estimated cost \$0.0100/);
   assert.match(notice, /covered 2\/3 files/);
   assert.match(notice, /does not update.*Agentic Review \/ audit/);
+  assert.match(notice, /fresh workflow dispatch/);
   assert.match(check, /## Coverage\n\nReviewed 2\/3 files/);
   assert.doesNotMatch(footer.links + footer.details + notice + check, /[\u3400-\u9fff]/);
   const messages = reviewCheckMessages('en');
   assert.match(messages.action_required[1], /\{reviewed\}\/\{total\}/);
+  assert.match(messages.action_required[1], /fresh automatic workflow dispatch/);
   assert.match(messages.failure[1], /remains blocked/);
 });

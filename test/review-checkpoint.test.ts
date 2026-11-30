@@ -52,7 +52,7 @@ async function find(fetchImpl: typeof fetch) {
 
 const controlSha = 'e'.repeat(40);
 const publishedCheck = {
-  name: 'Agentic Review / audit', app: { slug: 'review-app' }, status: 'completed', conclusion: 'success',
+  id: 100, name: 'Agentic Review / audit', app: { slug: 'review-app' }, status: 'completed', conclusion: 'success',
   external_id: `1:7:${base}:${current}:automatic:99:2`,
 };
 const publishedAttempt = { head_sha: controlSha, status: 'completed', conclusion: 'success' };
@@ -66,7 +66,7 @@ function duplicateLookup(fetchImpl: typeof fetch, source = 'automatic', runAttem
 }
 
 for (const conclusion of ['success', 'action_required']) {
-  test(`skips the same snapshot after a published ${conclusion} audit`, async () => {
+  test(`only a completed published audit skips a new dispatch: ${conclusion}`, async () => {
     let calls = 0;
     const result = await duplicateLookup(async (input, init) => {
       const url = new URL(String(input));
@@ -81,10 +81,44 @@ for (const conclusion of ['success', 'action_required']) {
       assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer control-token');
       return Response.json(publishedAttempt);
     });
-    assert.deepEqual(result, { id: '99', attempt: '2', baseSha: base });
-    assert.equal(calls, 2);
+    assert.deepEqual(result, conclusion === 'success' ? { id: '99', attempt: '2', baseSha: base } : null);
   });
 }
+
+for (const conclusion of ['success', 'action_required']) test(`latest published coverage controls duplicate admission: ${conclusion}`, async () => {
+  const newer = { ...publishedCheck, id: 101, conclusion, external_id: publishedCheck.external_id.replace(':99:2', ':98:1') };
+  const older = { ...publishedCheck, conclusion: conclusion === 'success' ? 'action_required' : 'success' };
+  const result = await duplicateLookup(async (input) => String(input).includes('/check-runs?')
+    ? Response.json({ check_runs: [older, newer] }) : Response.json(publishedAttempt));
+  assert.deepEqual(result, conclusion === 'success' ? { id: '98', attempt: '1', baseSha: base } : null);
+});
+
+for (const saved of [false, true]) test(`a newer unfinished Check cannot hide published progress: saved=${saved}`, async () => {
+  const newer = { ...publishedCheck, id: 101, status: 'in_progress', conclusion: null,
+    external_id: publishedCheck.external_id.replace(':99:2', ':98:1') };
+  const result = await duplicateLookup(async (input) => {
+    const url = String(input);
+    if (url.includes('/check-runs?')) return Response.json({ check_runs: [publishedCheck, newer] });
+    if (url.includes('/artifacts?')) return Response.json({ artifacts: saved ? [{ id: 12,
+      name: 'review-completed-workspace-1-7-automatic-98-1', expired: false }] : [] });
+    return Response.json(publishedAttempt);
+  });
+  assert.deepEqual(result, saved ? null : { id: '99', attempt: '2', baseSha: base });
+});
+
+for (const status of [404, 403, 503]) test(`a missing unpublished run does not hide an older success: HTTP ${status}`, async () => {
+  const newer = { ...publishedCheck, id: 101, conclusion: 'failure',
+    external_id: publishedCheck.external_id.replace(':99:2', ':98:1') };
+  const lookup = duplicateLookup(async (input) => {
+    const url = String(input);
+    if (url.includes('/check-runs?')) return Response.json({ check_runs: [publishedCheck, newer] });
+    if (url.endsWith('/98/attempts/1')) return new Response(null, { status });
+    assert.ok(url.endsWith('/99/attempts/2'));
+    return Response.json(publishedAttempt);
+  });
+  if (status === 404) assert.deepEqual(await lookup, { id: '99', attempt: '2', baseSha: base });
+  else await assert.rejects(lookup, new RegExp(`review run lookup failed: ${status}`));
+});
 
 for (const [name, overrides] of Object.entries({
   'base SHA': { external_id: publishedCheck.external_id.replace(base, reviewed) },
@@ -124,7 +158,7 @@ test('finds an older matching audit after a different control SHA and across che
     const url = new URL(String(input));
     if (url.pathname.endsWith('/check-runs')) {
       return Response.json({ check_runs: url.searchParams.get('page') === '1'
-        ? [newerCheck, ...Array(99).fill({ ...publishedCheck, conclusion: 'cancelled' })]
+        ? [newerCheck, ...Array(99).fill({ ...publishedCheck, app: { slug: 'another-app' } })]
         : [publishedCheck] });
     }
     return Response.json(url.pathname.endsWith('/100/attempts/1') ? { ...publishedAttempt, head_sha: reviewed } : publishedAttempt);

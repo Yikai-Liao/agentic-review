@@ -59,6 +59,12 @@ async function fixture(t: TestContext, source: 'automatic' | 'pr_comment' | 'thr
     ledger: [{ path: 'auth.ts', status: 'pending' }] }));
   const artifact = (name: string) => ({ id: 11, name, expired: false, created_at: '2026-11-01T00:00:00Z' });
   const requestArtifacts = [artifact('review-workspace-1-7-pr_comment-9-1')];
+  const attempt = (headSha: string, run = '10', runAttempt = '1') => ({ id: Number(run) * 100 + Number(runAttempt),
+    name: 'Agentic Review / audit', app: { slug: 'review-app' }, status: 'in_progress', conclusion: null,
+    external_id: `1:7:${base}:${headSha}:automatic:${run}:${runAttempt}` });
+  const attempts: ReturnType<typeof attempt>[] = [];
+  const downloads = path.join(directory, 'downloads');
+  const artifactHistory = { status: 200, calls: 0 };
   const server = createServer(async (req, res) => {
     try {
       res.setHeader('Content-Type', 'application/json');
@@ -67,10 +73,15 @@ async function fixture(t: TestContext, source: 'automatic' | 'pr_comment' | 'thr
         res.end(JSON.stringify({ artifacts: [artifact(`review-completed-workspace-1-7-automatic-10-${history.attempt}`)] })); return;
       }
       if (req.url?.startsWith('/repos/control/review/actions/artifacts?')) {
+        artifactHistory.calls++;
+        res.statusCode = artifactHistory.status;
         assert.equal(req.headers.authorization, 'Bearer control-readonly');
         res.end(JSON.stringify({ artifacts: requestArtifacts })); return;
       }
       assert.equal(req.headers.authorization, 'Bearer target-readonly');
+      if (req.url?.startsWith('/repos/owner/repo/commits/') && req.url.includes('/check-runs?')) {
+        res.end(JSON.stringify({ check_runs: attempts })); return;
+      }
       if (req.url === '/repos/owner/repo/issues/comments/456') {
         res.end(JSON.stringify({ id: 456, body: 'Please continue the review', issue_url: `http://127.0.0.1:${(server.address() as { port: number }).port}/repos/owner/repo/issues/7` })); return;
       }
@@ -105,6 +116,7 @@ const fs=require('node:fs'), path=require('node:path'); const args=process.argv.
 if(args[0]==='run' && args[1]==='download') {
   if(process.env.GH_TOKEN!=='control-readonly') throw Error('incorrect artifact token');
   const name=args[args.indexOf('--name')+1], directory=args[args.indexOf('--dir')+1];
+  fs.appendFileSync(process.env.FIXTURE_DOWNLOADS,name+'\\n');
   const source = name.includes('-pr_comment-') ? process.env.FIXTURE_REQUESTED
     : name.endsWith('-30-1') ? process.env.FIXTURE_DRAFT
     : name.endsWith('-50-1') ? process.env.FIXTURE_OTHER
@@ -131,7 +143,7 @@ if(args[0]==='run' && args[1]==='download') {
     GITHUB_RUN_ID: '20', GITHUB_RUN_ATTEMPT: '1', GITHUB_OUTPUT: outputs, GITHUB_API_URL: api, GITHUB_GRAPHQL_URL: `${api}/graphql`,
     REVIEW_REPOSITORY: 'owner/repo', REVIEW_REPOSITORY_ID: '1', REVIEW_PULL_NUMBER: '7', REVIEW_TRIGGER_SOURCE: source, REVIEW_LANGUAGE: 'zh-CN',
     REVIEW_COMMENT_ID: source === 'automatic' ? '' : '456', REVIEW_COMMENT_ROOT_ID: source === 'thread' ? '123' : source === 'automatic' ? '' : '456', REVIEW_COMMENT_BODY: 'Please continue the review',
-    REVIEW_SNAPSHOT_PATH: snapshot, REVIEW_APP_SLUG: 'review-app', FIXTURE_SOURCE: source, FIXTURE_AUDIT: previous, FIXTURE_REQUESTED: requested };
+    REVIEW_SNAPSHOT_PATH: snapshot, REVIEW_APP_SLUG: 'review-app', FIXTURE_SOURCE: source, FIXTURE_AUDIT: previous, FIXTURE_REQUESTED: requested, FIXTURE_DOWNLOADS: downloads };
   const advance = async () => {
     await writeFile(path.join(working, 'view.ts'), 'changed after the partial audit');
     git('commit', '-qam', 'advance');
@@ -140,16 +152,17 @@ if(args[0]==='run' && args[1]==='download') {
     const current = JSON.parse(await readFile(snapshot, 'utf8'));
     await writeFile(snapshot, JSON.stringify({ ...current, headSha: next }));
   };
-  return { env, workspace, temporary, outputs, previous, requested, head, history, requestArtifacts, artifact, advance, prepare: (extra: Record<string, string> = {}) =>
+  return { env, workspace, temporary, outputs, previous, requested, head, history, requestArtifacts, artifact, attempt, attempts, downloads, artifactHistory, advance, prepare: (extra: Record<string, string> = {}) =>
     exec(process.execPath, ['scripts/prepare-review-context.ts'], { env: { ...env, ...extra } }) };
 }
 
-for (const [unfinished, changed, newer] of [
+for (const attempt of ['1', '2']) for (const [unfinished, changed, newer] of [
   ['pending', false, false], [null, false, false], ['pending', true, false],
   ['pending', false, true], ['out_of_scope', false, false],
-] as const) test(`Automatic rerun restores its published unfinished snapshot: unfinished=${unfinished}, changed=${changed}, newer=${newer}`, async t => {
+] as const) test(`Automatic continuation attempt=${attempt}: unfinished=${unfinished}, changed=${changed}, newer=${newer}`, async t => {
   const f = await fixture(t, 'automatic');
   f.history.head = ''; // No successful audit checkpoint exists for this first PR.
+  f.attempts.push(f.attempt(f.head), f.attempt(f.head, '30'));
   const file = path.join(f.previous, 'review-coverage.json');
   const coverage = JSON.parse(await readFile(file, 'utf8'));
   const otherHead = coverage.request.head_sha;
@@ -183,14 +196,30 @@ for (const [unfinished, changed, newer] of [
     f.requestArtifacts.unshift({ ...f.artifact('review-completed-workspace-1-7-automatic-50-1'), created_at: '2026-11-04T00:00:00Z' });
   }
   if (changed) await f.advance();
-  await f.prepare({ GITHUB_RUN_ATTEMPT: '2', FIXTURE_DRAFT: draft, FIXTURE_OTHER: other });
+  await f.prepare({ GITHUB_RUN_ATTEMPT: attempt, FIXTURE_DRAFT: draft, FIXTURE_OTHER: other });
   const manifest = JSON.parse(await readFile(path.join(f.workspace, 'review-workspace/resume-manifest.json'), 'utf8'));
   assert.equal(manifest.inherited_from_run, unfinished && !changed ? '10:1' : null);
   assert.deepEqual(manifest.pending_files, unfinished && !changed ? ['view.ts'] : ['auth.ts', 'view.ts']);
   const context = JSON.parse(await readFile(path.join(f.temporary, 'review-context/review-context.json'), 'utf8'));
+  if (newer) assert.deepEqual((await readFile(f.downloads, 'utf8')).trim().split('\n'),
+    ['review-completed-workspace-1-7-automatic-10-1']);
   assert.equal(context.request.source, 'automatic');
   assert.equal(context.default_plan.mode, 'full');
   assert.match(await readFile(f.outputs, 'utf8'), /^checkpoint_head=$/m);
+});
+
+for (const currentCheck of [false, true]) test(`A fresh head does not query unrelated artifact history: current Check=${currentCheck}`, async t => {
+  const f = await fixture(t, 'automatic');
+  f.history.head = '';
+  f.artifactHistory.status = 503;
+  if (currentCheck) f.attempts.push(f.attempt(f.head, '20'));
+  f.requestArtifacts.splice(0, f.requestArtifacts.length, ...['50', '51', '52'].map(run =>
+    f.artifact(`review-completed-workspace-1-7-automatic-${run}-1`)));
+  await f.prepare({ FIXTURE_OTHER: f.previous });
+  assert.equal(f.artifactHistory.calls, 0);
+  await assert.rejects(readFile(f.downloads), { code: 'ENOENT' });
+  const manifest = JSON.parse(await readFile(path.join(f.workspace, 'review-workspace/resume-manifest.json'), 'utf8'));
+  assert.deepEqual(manifest.pending_files, ['auth.ts', 'view.ts']);
 });
 
 for (const checkpointAttempt of ['1', '2']) test(`The latest published snapshot wins: successful attempt=${checkpointAttempt}`, async t => {
@@ -210,6 +239,7 @@ for (const checkpointAttempt of ['1', '2']) test(`The latest published snapshot 
   }));
   f.history.head = f.head;
   f.history.attempt = checkpointAttempt;
+  f.attempts.push(f.attempt(f.head, '10', '1'), f.attempt(f.head, '10', '2'));
   f.requestArtifacts.splice(0, f.requestArtifacts.length,
     { ...f.artifact('review-completed-workspace-1-7-automatic-10-2'), created_at: '2026-11-02T00:00:00Z' },
     f.artifact('review-completed-workspace-1-7-automatic-10-1'));
