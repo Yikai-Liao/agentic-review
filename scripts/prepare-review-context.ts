@@ -37,16 +37,24 @@ async function downloadWorkspace(run: string, name: string, directory: string) {
   });
 }
 
-async function restoreRequestedWorkspace(repositoryId: string, pull: string, directory: string) {
-  if (process.env.REVIEW_TRIGGER_SOURCE !== 'pr_comment') return null;
+async function restoreRequestedWorkspace(repositoryId: string, pull: string, directory: string, snapshot: ReviewSnapshot) {
+  const automatic = process.env.REVIEW_TRIGGER_SOURCE === 'automatic';
+  // Explicit reruns continue a published partial audit; ordinary automatic events keep checkpoint-based preparation.
+  if (process.env.REVIEW_TRIGGER_SOURCE !== 'pr_comment' && (!automatic || required('GITHUB_RUN_ATTEMPT') === '1')) return null;
   const previous = await findLatestReviewWorkspace({
     repositoryId, pullNumber: pull, controlRepository: required('GITHUB_REPOSITORY'), token: required('CONTROL_TOKEN'),
     currentRun: `${required('GITHUB_RUN_ID')}:${required('GITHUB_RUN_ATTEMPT')}`, api: process.env.GITHUB_API_URL,
+    accept: automatic ? workspace => workspace.published && workspace.source === 'automatic' : undefined,
   });
   if (!previous) return null;
   const prefix = previous.published ? 'review-completed-workspace' : 'review-workspace';
   await downloadWorkspace(previous.runId, `${prefix}-${repositoryId}-${pull}-${previous.source}-${previous.runId}-${previous.runAttempt}`, directory);
   await exec('chmod', ['-R', 'a-w', directory]);
+  if (automatic) {
+    const coverage = parseReviewCoverage(JSON.parse(await readFile(path.join(directory, 'review-coverage.json'), 'utf8')));
+    if (coverage.request.base_sha !== snapshot.baseSha || coverage.request.head_sha !== snapshot.headSha
+      || !coverage.ledger.some(entry => entry.status === 'pending')) return null;
+  }
   return previous;
 }
 
@@ -102,7 +110,7 @@ export async function main() {
   );
   const [, previous] = await Promise.all([
     checkoutReviewTarget(target, `${required('GITHUB_SERVER_URL')}/${inputs.repository}.git`, snapshot.baseSha, snapshot.headSha),
-    restoreRequestedWorkspace(inputs.repository_id!, inputs.pull_number!, previousRequest),
+    restoreRequestedWorkspace(inputs.repository_id!, inputs.pull_number!, previousRequest, snapshot),
     inputs.trigger_source === 'automatic' ? undefined : validateReviewTrigger({
       repository: inputs.repository!, pullNumber: inputs.pull_number!, source: inputs.trigger_source!,
       commentId: inputs.comment_id!, commentRootId: inputs.comment_root_id!, body: inputs.comment_body!,

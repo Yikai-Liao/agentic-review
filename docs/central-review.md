@@ -92,6 +92,8 @@ PR metadata, comments, project rules, pinned-range patches, and the workspace en
 
 ## Workspace Preparation and Incremental Resume Manifest
 
+An explicit workflow rerun of an automatic review can continue its published partial workspace on the same base/head snapshot. It inherits neither raw drafts nor comment-request scopes. Remaining files stay pending; this progress is not a successful audit checkpoint and does not relax completion or publication checks. Ordinary first attempts and successful-checkpoint selection keep their existing behavior.
+
 Central keeps only file progress, one working note, and the final result. Each ledger entry in `review-progress.json` holds only a path and status; `notes.md` keeps supporting evidence, key premises, exclusion reasons, and unfinished gaps the public result lacks, with necessary grounds even without findings. Notes are written by shared mechanism and saved in the same call as progress; content already in threads, replies, the review body, or the final result is reused, never copied, and no extra turn is spent on hand-off summaries.
 
 Preparation creates `notes.md` for a first review with the pinned request identity, versions, trusted rule recovery entry, and file progress path; the raw request and default plan are referenced through `$REVIEW_CONTEXT_PATH` rather than copied. The initial note has a fixed JSON facts block and an empty investigation section; the agent adds only necessary investigation and never takes "done" or "no problems" from the initial file. Existing notes and the earlier result reference are copied into this round.

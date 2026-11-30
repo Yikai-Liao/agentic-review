@@ -58,6 +58,7 @@ async function fixture(t: TestContext, source: 'automatic' | 'pr_comment' | 'thr
     scope: { ...coverage.scope, mode: 'focused', ranges: [{ targets: ['auth.ts'], comparison_start: base, comparison_end: requestedHead }] },
     ledger: [{ path: 'auth.ts', status: 'pending' }] }));
   const artifact = (name: string) => ({ id: 11, name, expired: false, created_at: '2026-11-01T00:00:00Z' });
+  const requestArtifacts = [artifact('review-workspace-1-7-pr_comment-9-1')];
   const server = createServer(async (req, res) => {
     try {
       res.setHeader('Content-Type', 'application/json');
@@ -67,7 +68,7 @@ async function fixture(t: TestContext, source: 'automatic' | 'pr_comment' | 'thr
       }
       if (req.url?.startsWith('/repos/control/review/actions/artifacts?')) {
         assert.equal(req.headers.authorization, 'Bearer control-readonly');
-        res.end(JSON.stringify({ artifacts: [artifact('review-workspace-1-7-pr_comment-9-1')] })); return;
+        res.end(JSON.stringify({ artifacts: requestArtifacts })); return;
       }
       assert.equal(req.headers.authorization, 'Bearer target-readonly');
       if (req.url === '/repos/owner/repo/issues/comments/456') {
@@ -127,9 +128,42 @@ if(args[0]==='run' && args[1]==='download') {
     REVIEW_REPOSITORY: 'owner/repo', REVIEW_REPOSITORY_ID: '1', REVIEW_PULL_NUMBER: '7', REVIEW_TRIGGER_SOURCE: source, REVIEW_LANGUAGE: 'zh-CN',
     REVIEW_COMMENT_ID: source === 'automatic' ? '' : '456', REVIEW_COMMENT_ROOT_ID: source === 'thread' ? '123' : source === 'automatic' ? '' : '456', REVIEW_COMMENT_BODY: 'Please continue the review',
     REVIEW_SNAPSHOT_PATH: snapshot, REVIEW_APP_SLUG: 'review-app', FIXTURE_SOURCE: source, FIXTURE_AUDIT: previous, FIXTURE_REQUESTED: requested };
-  return { env, workspace, temporary, outputs, previous, head, history, prepare: (extra: Record<string, string> = {}) =>
+  const advance = async () => {
+    await writeFile(path.join(working, 'view.ts'), 'changed after the partial audit');
+    git('commit', '-qam', 'advance');
+    const next = git('rev-parse', 'HEAD');
+    git('push', '-q', origin, 'HEAD:continuation');
+    const current = JSON.parse(await readFile(snapshot, 'utf8'));
+    await writeFile(snapshot, JSON.stringify({ ...current, headSha: next }));
+  };
+  return { env, workspace, temporary, outputs, previous, head, history, requestArtifacts, artifact, advance, prepare: (extra: Record<string, string> = {}) =>
     exec(process.execPath, ['scripts/prepare-review-context.ts'], { env: { ...env, ...extra } }) };
 }
+
+for (const [partial, changed] of [[true, false], [false, false], [true, true]]) test(`Automatic rerun restores only its published partial snapshot: partial=${partial}, changed=${changed}`, async t => {
+  const f = await fixture(t, 'automatic');
+  f.history.head = ''; // No successful audit checkpoint exists for this first PR.
+  const file = path.join(f.previous, 'review-coverage.json');
+  const coverage = JSON.parse(await readFile(file, 'utf8'));
+  coverage.request.head_sha = f.head;
+  coverage.scope.ranges[0].comparison_end = f.head;
+  coverage.complete_audit = !partial;
+  coverage.ledger = [{ path: 'auth.ts', status: 'complete' }, { path: 'view.ts', status: partial ? 'pending' : 'complete' }];
+  await writeFile(file, JSON.stringify(coverage));
+  f.requestArtifacts.splice(0, f.requestArtifacts.length,
+    { ...f.artifact('review-workspace-1-7-automatic-30-1'), created_at: '2026-11-03T00:00:00Z' },
+    { ...f.artifact('review-completed-workspace-1-7-pr_comment-40-1'), created_at: '2026-11-02T00:00:00Z' },
+    f.artifact('review-completed-workspace-1-7-automatic-10-1'));
+  if (changed) await f.advance();
+  await f.prepare({ GITHUB_RUN_ATTEMPT: '2' });
+  const manifest = JSON.parse(await readFile(path.join(f.workspace, 'review-workspace/resume-manifest.json'), 'utf8'));
+  assert.equal(manifest.inherited_from_run, partial && !changed ? '10:1' : null);
+  assert.deepEqual(manifest.pending_files, partial && !changed ? ['view.ts'] : ['auth.ts', 'view.ts']);
+  const context = JSON.parse(await readFile(path.join(f.temporary, 'review-context/review-context.json'), 'utf8'));
+  assert.equal(context.request.source, 'automatic');
+  assert.equal(context.default_plan.mode, 'full');
+  assert.match(await readFile(f.outputs, 'utf8'), /^checkpoint_head=$/m);
+});
 
 for (const source of ['automatic', 'pr_comment', 'thread'] as const) test(`Full preparation entry: ${source} restores the right scope, reuses the snapshot, and delivers usable input`, async t => {
   const f = await fixture(t, source);
