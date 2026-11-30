@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { appendFile, readFile, writeFile } from 'node:fs/promises';
+import { appendFile, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
@@ -9,7 +9,7 @@ import { findLatestReviewWorkspace } from './find-review-request.ts';
 import { main as prepareAssociations } from './list-review-associations.ts';
 import { prepareReviewInput } from './prepare-review-input.ts';
 import { checkoutReviewTarget, fetchReviewCommits, prepareReviewBase } from './prepare-review-sources.ts';
-import { parseReviewCoverage, validateAuditCheckpoint, validateCoverageCompletion, inventoryDigest } from './review-coverage.ts';
+import { parseReviewCoverage, validateAuditCheckpoint, validateCoverageCompletion, inventoryDigest, pendingCoverage } from './review-coverage.ts';
 import { main as persistRequest } from './review-request.ts';
 import { readDiscussion } from './refresh-review-discussion.ts';
 import { validateReviewTrigger } from './validate-review-trigger.ts';
@@ -37,15 +37,30 @@ async function downloadWorkspace(run: string, name: string, directory: string) {
   });
 }
 
-async function restoreRequestedWorkspace(repositoryId: string, pull: string, directory: string) {
-  if (process.env.REVIEW_TRIGGER_SOURCE !== 'pr_comment') return null;
+async function restoreRequestedWorkspace(repositoryId: string, pull: string, directory: string, snapshot: ReviewSnapshot) {
+  const automatic = process.env.REVIEW_TRIGGER_SOURCE === 'automatic';
+  // Explicit reruns continue a published partial audit; ordinary automatic events keep checkpoint-based preparation.
+  if (process.env.REVIEW_TRIGGER_SOURCE !== 'pr_comment' && (!automatic || required('GITHUB_RUN_ATTEMPT') === '1')) return null;
+  let partial = false;
   const previous = await findLatestReviewWorkspace({
     repositoryId, pullNumber: pull, controlRepository: required('GITHUB_REPOSITORY'), token: required('CONTROL_TOKEN'),
     currentRun: `${required('GITHUB_RUN_ID')}:${required('GITHUB_RUN_ATTEMPT')}`, api: process.env.GITHUB_API_URL,
+    accept: async workspace => {
+      if (automatic && (!workspace.published || workspace.source !== 'automatic')) return false;
+      const prefix = workspace.published ? 'review-completed-workspace' : 'review-workspace';
+      await downloadWorkspace(workspace.runId, `${prefix}-${repositoryId}-${pull}-${workspace.source}-${workspace.runId}-${workspace.runAttempt}`, directory);
+      if (!automatic) return true;
+      const coverage = parseReviewCoverage(JSON.parse(await readFile(path.join(directory, 'review-coverage.json'), 'utf8')));
+      if (coverage.request.base_sha === snapshot.baseSha && coverage.request.head_sha === snapshot.headSha) {
+        partial = pendingCoverage(coverage, inventoryDigest(coverage.ledger.map(entry => entry.path))).length > 0;
+        return true;
+      }
+      await rm(directory, { recursive: true });
+      return false;
+    },
   });
-  if (!previous) return null;
-  const prefix = previous.published ? 'review-completed-workspace' : 'review-workspace';
-  await downloadWorkspace(previous.runId, `${prefix}-${repositoryId}-${pull}-${previous.source}-${previous.runId}-${previous.runAttempt}`, directory);
+  // A newer complete publication stops older partial recovery; only a successful Check can restore it as a checkpoint.
+  if (!previous || (automatic && !partial)) return null;
   await exec('chmod', ['-R', 'a-w', directory]);
   return previous;
 }
@@ -102,7 +117,7 @@ export async function main() {
   );
   const [, previous] = await Promise.all([
     checkoutReviewTarget(target, `${required('GITHUB_SERVER_URL')}/${inputs.repository}.git`, snapshot.baseSha, snapshot.headSha),
-    restoreRequestedWorkspace(inputs.repository_id!, inputs.pull_number!, previousRequest),
+    restoreRequestedWorkspace(inputs.repository_id!, inputs.pull_number!, previousRequest, snapshot),
     inputs.trigger_source === 'automatic' ? undefined : validateReviewTrigger({
       repository: inputs.repository!, pullNumber: inputs.pull_number!, source: inputs.trigger_source!,
       commentId: inputs.comment_id!, commentRootId: inputs.comment_root_id!, body: inputs.comment_body!,
@@ -136,7 +151,7 @@ export async function main() {
   const promptPath = path.join(temporary, 'review-prompt.md');
   await writeFile(promptPath, prompt, { mode: 0o600 });
   await appendFile(required('GITHUB_OUTPUT'), [
-    `previous_workspace=${checkpoint ? previousAudit : ''}`, `previous_request_workspace=${previous ? previousRequest : ''}`,
+    `previous_workspace=${checkpoint ? previousAudit : ''}`, `previous_request_workspace=${process.env.REVIEW_PREVIOUS_REQUEST_WORKSPACE_PATH}`,
     `checkpoint_head=${checkpoint?.headSha ?? ''}`, `prompt_path=${promptPath}`, '',
   ].join('\n'));
 }
