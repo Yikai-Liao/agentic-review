@@ -911,11 +911,13 @@ test('The workflow continues by dependency; publication or storage failures neve
     step.uses?.startsWith('actions/upload-artifact@') && step.with?.path === '${{ github.workspace }}/review-workspace'
     && (!step.if || shouldRun(step.id))).length, 1);
   const archive = execution.find((step: { id?: string }) => step.id === 'review-workspace');
-  const prefix = archive.with.name.match(/^\$\{\{ (.+?) \}\}/)[1];
+  const artifactExpression = archive.with.name.match(/^\$\{\{ (.+?) \}\}$/)[1];
+  steps['review-check'].outputs.completed_workspace_artifact = 'review-completed-workspace-1-7-automatic-20-1';
+  steps['review-check'].outputs.failed_workspace_artifact = 'review-workspace-1-7-automatic-20-1';
   for (const outcome of ['success', 'failure', 'cancelled', 'skipped']) {
     steps['publish-review'].outcome = outcome;
-    assert.equal(runInNewContext(prefix.replace(/steps\.([\w-]+)\./g, 'steps["$1"].'), { steps }),
-      outcome === 'success' ? 'review-completed-workspace' : 'review-workspace');
+    assert.equal(runInNewContext(artifactExpression.replace(/steps\.([\w-]+)\./g, 'steps["$1"].'), { steps }),
+      outcome === 'success' ? 'review-completed-workspace-1-7-automatic-20-1' : 'review-workspace-1-7-automatic-20-1');
   }
 
   const completion = workflow.split('      - name: Complete Agentic Review check')[1];

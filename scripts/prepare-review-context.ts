@@ -112,7 +112,7 @@ export async function main() {
 
   const target = path.join(workspace, 'review-target'), base = path.join(workspace, 'review-base'), draft = path.join(workspace, 'review-workspace');
   const previousRequestDir = path.join(temporary, 'previous-request-workspace'), previousAuditDir = path.join(temporary, 'previous-review-workspace');
-  const associationsPath = path.join(temporary, 'review-associations.json'), attributionPath = path.join(temporary, 'review-attribution.json');
+  const associationsPath = path.join(temporary, 'review-associations.json');
   const contextPath = path.join(temporary, 'review-context/review-context.json'), progressPath = path.join(draft, 'review-progress.json');
   const inputPath = path.join(temporary, 'review-input.json');
 
@@ -144,7 +144,6 @@ export async function main() {
     targetPath: target, repository: ctx.repository, repositoryId: ctx.repositoryId, mergeBase,
     headSha: snapshot.headSha, appSlug: ctx.appSlug, token: ctx.token, graphql: ctx.graphql,
   });
-  await writeFile(attributionPath, `${JSON.stringify(attribution)}\n`, { encoding: 'utf8', mode: 0o600 });
   const request = buildReviewRequest({
     source: ctx.source, commentId, rootCommentId: commentRootId, text: commentBody, repository: ctx.repository,
     pullNumber: Number(ctx.pullNumber), baseSha: snapshot.baseSha, headSha: snapshot.headSha,

@@ -90,13 +90,11 @@ test(`${source}: the CLI publishes by the trusted request and maintains review c
     git('add', '.'); git('commit', '-qm', 'head');
     const head = git('rev-parse', 'HEAD');
     const contextPath = path.join(directory, 'context', 'review-context.json');
-    const attributionPath = path.join(directory, 'attribution.json');
-    await writeFile(attributionPath, JSON.stringify({ reviewed: [], composition: [], pull_requests: [] }));
     const progressPath = path.join(workspace, 'review-progress.json');
     const coveragePath = path.join(workspace, 'review-coverage.json');
     const outputPath = path.join(directory, 'outputs');
     const env = {
-      ...process.env, REVIEW_TARGET_PATH: target, REVIEW_ATTRIBUTION_PATH: attributionPath, REVIEW_CONTEXT_PATH: contextPath, REVIEW_PROGRESS_PATH: progressPath,
+      ...process.env, REVIEW_TARGET_PATH: target, REVIEW_CONTEXT_PATH: contextPath, REVIEW_PROGRESS_PATH: progressPath,
       REVIEW_REPOSITORY: 'owner/repo', REVIEW_REPOSITORY_ID: '1', REVIEW_PULL_NUMBER: '7', REVIEW_BASE_SHA: base, REVIEW_HEAD_SHA: head,
       REVIEW_TRIGGER_SOURCE: source, GITHUB_RUN_ID: '20', GITHUB_RUN_ATTEMPT: '1', GITHUB_OUTPUT: outputPath,
       REVIEW_PREVIOUS_REQUEST_WORKSPACE_PATH: '', REVIEW_COMMENT_ID: source === 'automatic' ? '' : '123',

@@ -384,6 +384,7 @@ for (const source of ['automatic', 'pr_comment', 'thread'] as const) test(`Full 
   assert.ok(!output.includes(prompt));
   const config = await readFile(path.join(f.workspace, 'review-target/.git/config'), 'utf8');
   assert.doesNotMatch(config, /target-readonly|extraheader|credential/);
+  await assert.rejects(readFile(path.join(f.temporary, 'review-attribution.json')), { code: 'ENOENT' });
 });
 
 test('A new in-progress Check on the same snapshot does not hide the earlier successful review, and full preparation carries over all completed entries', async t => {

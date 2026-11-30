@@ -189,9 +189,11 @@ jobs:
         uses: actions/github-script@v9.0.0
         env:
           REPOSITORY: ${{ inputs.repository }}
+          REPOSITORY_ID: ${{ inputs.repository_id }}
+          PULL_NUMBER: ${{ inputs.pull_number }}
+          BASE_SHA: ${{ steps.snapshot.outputs.base_sha }}
           HEAD_SHA: ${{ steps.snapshot.outputs.head_sha }}
-          CHECK_NAME: ${{ inputs.trigger_source == 'automatic' && 'Agentic Review / audit' || 'Agentic Review / requested' }}
-          REVIEW_TASK_ID: ${{ inputs.repository_id }}:${{ inputs.pull_number }}:${{ steps.snapshot.outputs.base_sha }}:${{ steps.snapshot.outputs.head_sha }}:${{ inputs.trigger_source }}
+          TRIGGER_SOURCE: ${{ inputs.trigger_source }}
           REVIEW_RUN_ID: ${{ github.run_id }}
           REVIEW_RUN_ATTEMPT: ${{ github.run_attempt }}
         with:
@@ -199,15 +201,25 @@ jobs:
           script: |
             const [owner, repo] = process.env.REPOSITORY.split('/');
             const { parseReviewLanguage, reviewCheckMessages } = await import(`${process.env.GITHUB_WORKSPACE}/control/scripts/review-language.ts`);
-            // Pin this round's messages before the agent starts; the completion step reads only trusted step outputs.
+            const { reviewCheckExternalId, reviewCheckName, workspaceArtifactName } = await import(`${process.env.GITHUB_WORKSPACE}/control/scripts/review-protocol.ts`);
+            // Pin messages and workspace artifact names before the agent starts; later steps read only trusted step outputs.
             const messages = reviewCheckMessages(parseReviewLanguage(process.env.REVIEW_LANGUAGE));
             core.setOutput('messages', JSON.stringify(messages));
+            const artifactInput = {
+              repositoryId: process.env.REPOSITORY_ID,
+              pullNumber: process.env.PULL_NUMBER,
+              source: process.env.TRIGGER_SOURCE,
+              runId: process.env.REVIEW_RUN_ID,
+              runAttempt: process.env.REVIEW_RUN_ATTEMPT,
+            };
+            core.setOutput('completed_workspace_artifact', workspaceArtifactName({ ...artifactInput, published: true }));
+            core.setOutput('failed_workspace_artifact', workspaceArtifactName({ ...artifactInput, published: false }));
             const response = await github.rest.checks.create({
               owner,
               repo,
-              name: process.env.CHECK_NAME,
+              name: reviewCheckName(process.env.TRIGGER_SOURCE),
               head_sha: process.env.HEAD_SHA,
-              external_id: `${process.env.REVIEW_TASK_ID}:${process.env.REVIEW_RUN_ID}:${process.env.REVIEW_RUN_ATTEMPT}`,
+              external_id: reviewCheckExternalId({ ...artifactInput, baseSha: process.env.BASE_SHA, headSha: process.env.HEAD_SHA }),
               status: 'in_progress',
               started_at: new Date().toISOString(),
               details_url: `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}`,
@@ -481,7 +493,7 @@ jobs:
         if: ${{ always() && steps.publish-review.outputs.workspace_ready == 'true' }}
         uses: actions/upload-artifact@v7.0.1
         with:
-          name: ${{ steps.publish-review.outcome == 'success' && 'review-completed-workspace' || 'review-workspace' }}-${{ inputs.repository_id }}-${{ inputs.pull_number }}-${{ inputs.trigger_source }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ steps.publish-review.outcome == 'success' && steps.review-check.outputs.completed_workspace_artifact || steps.review-check.outputs.failed_workspace_artifact }}
           path: ${{ github.workspace }}/review-workspace
           if-no-files-found: error
           overwrite: true

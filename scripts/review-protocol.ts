@@ -3,6 +3,8 @@ import { pathToFileURL } from 'node:url';
 export const shaPattern = /^[0-9a-f]{40}$/;
 export const repositoryPattern = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/;
 export const auditCheckName = 'Agentic Review / audit';
+const requestedCheckName = 'Agentic Review / requested';
+const workspaceArtifactPrefixes = { completed: 'review-completed-workspace', draft: 'review-workspace' } as const;
 export const reviewSources = ['automatic', 'pr_comment', 'thread'] as const;
 export type ReviewSource = (typeof reviewSources)[number];
 
@@ -18,7 +20,15 @@ export function requiredEnv(name: string): string {
 export const isMainModule = (metaUrl: string) =>
   Boolean(process.argv[1]) && metaUrl === pathToFileURL(process.argv[1]).href;
 
-// Check external_id format written by the trusted workflow: repositoryId:pullNumber:baseSha:headSha:source:runId:runAttempt.
+export const reviewCheckName = (source: string) => (source === 'automatic' ? auditCheckName : requestedCheckName);
+
+// Shared by the trusted workflow Check creator and every Check reader.
+export function reviewCheckExternalId(options: {
+  repositoryId: string; pullNumber: string; baseSha: string; headSha: string; source: string; runId: string; runAttempt: string;
+}): string {
+  return `${options.repositoryId}:${options.pullNumber}:${options.baseSha}:${options.headSha}:${options.source}:${options.runId}:${options.runAttempt}`;
+}
+
 export function matchAutomaticCheckRun(
   externalId: unknown,
   filter: { repositoryId: string; pullNumber: string; headSha: string; baseSha?: string },
@@ -34,14 +44,15 @@ export function matchAutomaticCheckRun(
 export function workspaceArtifactName(options: {
   published: boolean; repositoryId: string; pullNumber: string; source: string; runId: string; runAttempt: string;
 }): string {
-  return `${options.published ? 'review-completed-workspace' : 'review-workspace'}-${options.repositoryId}-${options.pullNumber}-${options.source}-${options.runId}-${options.runAttempt}`;
+  const prefix = options.published ? workspaceArtifactPrefixes.completed : workspaceArtifactPrefixes.draft;
+  return `${prefix}-${options.repositoryId}-${options.pullNumber}-${options.source}-${options.runId}-${options.runAttempt}`;
 }
 
 export function parsePrWorkspaceArtifactName(
   name: string, repositoryId: string, pullNumber: string,
 ): { published: boolean; source: 'automatic' | 'pr_comment'; runId: string; runAttempt: string } | null {
-  const completed = `review-completed-workspace-${repositoryId}-${pullNumber}-`;
-  const draft = `review-workspace-${repositoryId}-${pullNumber}-`;
+  const completed = `${workspaceArtifactPrefixes.completed}-${repositoryId}-${pullNumber}-`;
+  const draft = `${workspaceArtifactPrefixes.draft}-${repositoryId}-${pullNumber}-`;
   const published = name.startsWith(completed);
   const prefix = published ? completed : name.startsWith(draft) ? draft : null;
   if (!prefix) return null;
