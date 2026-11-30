@@ -90,6 +90,14 @@ test('When the index itself exceeds the budget, small patches are still delivere
   assert.ok(countTokens(context) + countTokens(JSON.stringify(fixed)) <= model.contextWindow / 2);
 });
 
+test('A large window still caps startup material at the fixed token limit', t => {
+  const { file } = fixture(t, Array.from({ length: 40 }, (_, n) => ({ ...patch, title: `PATCH_${n}`, location: `src/${n}.ts`, content: `PATCH_${n} const changed = true;\n`.repeat(400) })));
+  const context = reviewInputContext(file, { contextWindow: 272000, maxTokens: 25000 }, fixed);
+  assert.ok(context.includes('PATCH_0'));
+  assert.ok(!context.includes('PATCH_39 '));
+  assert.ok(countTokens(context) + countTokens(JSON.stringify(fixed)) <= 64_000);
+});
+
 test('The runtime loads trusted rules into the first user message and aborts when initial input is unavailable', t => {
   const { file } = fixture(t, [patch]);
   const promptPath = path.join(path.dirname(file), 'review-prompt.md');

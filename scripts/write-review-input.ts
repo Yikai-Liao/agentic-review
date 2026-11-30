@@ -3,6 +3,7 @@ import path from 'node:path';
 import { get_encoding } from 'tiktoken';
 
 const tokenizer = get_encoding('o200k_base');
+export const STARTUP_TOKEN_LIMIT = 64_000;
 export const countTokens = (text: string) => tokenizer.encode(text, [], []).length;
 
 export type ReviewMaterial = {
@@ -55,8 +56,9 @@ export function reviewInputContext(file: string, model: { contextWindow: number;
     '| Category | Materials | All tokens | Default candidate tokens |', '| --- | ---: | ---: | ---: |',
     ...[...totals].map(([kind, total]) => `| ${kind} | ${total.count} | ${total.tokens} | ${total.candidates} |`), '',
   ].join('\n');
-  // Startup uses at most half the window, leaving room for maximum output and another 10% for investigation.
-  const limit = Math.min(Math.floor(contextWindow / 2), contextWindow - maxTokens - Math.ceil(contextWindow / 10));
+  // Startup uses at most 64K tokens and half the window, leaving room for maximum output and another 10% for investigation.
+  // The fixed cap absorbs providers whose tokenizer counts about twice the o200k_base estimate.
+  const limit = Math.min(STARTUP_TOKEN_LIMIT, Math.floor(contextWindow / 2), contextWindow - maxTokens - Math.ceil(contextWindow / 10));
   const headerTokens = countTokens(header);
   const available = limit - countTokens(JSON.stringify(fixedContext)) - headerTokens;
   if (available < 0) throw new Error('Fixed review context exceeds the startup context budget');
