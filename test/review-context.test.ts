@@ -64,6 +64,7 @@ async function fixture(t: TestContext, source: 'automatic' | 'pr_comment' | 'thr
     external_id: `1:7:${base}:${headSha}:automatic:${run}:${runAttempt}` });
   const attempts: ReturnType<typeof attempt>[] = [];
   const downloads = path.join(directory, 'downloads');
+  const artifactHistory = { status: 200, calls: 0 };
   const server = createServer(async (req, res) => {
     try {
       res.setHeader('Content-Type', 'application/json');
@@ -72,6 +73,8 @@ async function fixture(t: TestContext, source: 'automatic' | 'pr_comment' | 'thr
         res.end(JSON.stringify({ artifacts: [artifact(`review-completed-workspace-1-7-automatic-10-${history.attempt}`)] })); return;
       }
       if (req.url?.startsWith('/repos/control/review/actions/artifacts?')) {
+        artifactHistory.calls++;
+        res.statusCode = artifactHistory.status;
         assert.equal(req.headers.authorization, 'Bearer control-readonly');
         res.end(JSON.stringify({ artifacts: requestArtifacts })); return;
       }
@@ -149,7 +152,7 @@ if(args[0]==='run' && args[1]==='download') {
     const current = JSON.parse(await readFile(snapshot, 'utf8'));
     await writeFile(snapshot, JSON.stringify({ ...current, headSha: next }));
   };
-  return { env, workspace, temporary, outputs, previous, requested, head, history, requestArtifacts, artifact, attempt, attempts, downloads, advance, prepare: (extra: Record<string, string> = {}) =>
+  return { env, workspace, temporary, outputs, previous, requested, head, history, requestArtifacts, artifact, attempt, attempts, downloads, artifactHistory, advance, prepare: (extra: Record<string, string> = {}) =>
     exec(process.execPath, ['scripts/prepare-review-context.ts'], { env: { ...env, ...extra } }) };
 }
 
@@ -159,7 +162,7 @@ for (const attempt of ['1', '2']) for (const [unfinished, changed, newer] of [
 ] as const) test(`Automatic continuation attempt=${attempt}: unfinished=${unfinished}, changed=${changed}, newer=${newer}`, async t => {
   const f = await fixture(t, 'automatic');
   f.history.head = ''; // No successful audit checkpoint exists for this first PR.
-  f.attempts.push(f.attempt(f.head));
+  f.attempts.push(f.attempt(f.head), f.attempt(f.head, '30'));
   const file = path.join(f.previous, 'review-coverage.json');
   const coverage = JSON.parse(await readFile(file, 'utf8'));
   const otherHead = coverage.request.head_sha;
@@ -203,12 +206,15 @@ for (const attempt of ['1', '2']) for (const [unfinished, changed, newer] of [
   assert.match(await readFile(f.outputs, 'utf8'), /^checkpoint_head=$/m);
 });
 
-test('A fresh head does not download retained workspaces for other snapshots', async t => {
+for (const currentCheck of [false, true]) test(`A fresh head does not query unrelated artifact history: current Check=${currentCheck}`, async t => {
   const f = await fixture(t, 'automatic');
   f.history.head = '';
+  f.artifactHistory.status = 503;
+  if (currentCheck) f.attempts.push(f.attempt(f.head, '20'));
   f.requestArtifacts.splice(0, f.requestArtifacts.length, ...['50', '51', '52'].map(run =>
     f.artifact(`review-completed-workspace-1-7-automatic-${run}-1`)));
   await f.prepare({ FIXTURE_OTHER: f.previous });
+  assert.equal(f.artifactHistory.calls, 0);
   await assert.rejects(readFile(f.downloads), { code: 'ENOENT' });
   const manifest = JSON.parse(await readFile(path.join(f.workspace, 'review-workspace/resume-manifest.json'), 'utf8'));
   assert.deepEqual(manifest.pending_files, ['auth.ts', 'view.ts']);

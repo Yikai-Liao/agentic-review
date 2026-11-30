@@ -44,11 +44,13 @@ async function restoreRequestedWorkspace(repositoryId: string, pull: string, dir
     repository: snapshot.repository, repositoryId, pullNumber: pull, baseSha: snapshot.baseSha, headSha: snapshot.headSha,
     appSlug: required('REVIEW_APP_SLUG'), token: required('GH_TOKEN'), api: process.env.GITHUB_API_URL,
   }) : [];
-  const matching = new Set(attempts.map(({ run }) => `${run.id}:${run.attempt}`));
+  const currentRun = `${required('GITHUB_RUN_ID')}:${required('GITHUB_RUN_ATTEMPT')}`;
+  const matching = new Set(attempts.map(({ run }) => `${run.id}:${run.attempt}`).filter(run => run !== currentRun));
+  if (automatic && matching.size === 0) return null;
   let partial = false;
   const previous = await findLatestReviewWorkspace({
     repositoryId, pullNumber: pull, controlRepository: required('GITHUB_REPOSITORY'), token: required('CONTROL_TOKEN'),
-    currentRun: `${required('GITHUB_RUN_ID')}:${required('GITHUB_RUN_ATTEMPT')}`, api: process.env.GITHUB_API_URL,
+    currentRun, api: process.env.GITHUB_API_URL,
     accept: async workspace => {
       if (automatic && (!workspace.published || workspace.source !== 'automatic'
         || !matching.has(`${workspace.runId}:${workspace.runAttempt}`))) return false;

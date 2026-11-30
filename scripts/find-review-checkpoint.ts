@@ -103,6 +103,8 @@ export async function findPublishedAutomaticReview({
     const attempt = await fetchImpl(`${api}/repos/${controlRepository}/actions/runs/${run.id}/attempts/${run.attempt}`, {
       headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${controlToken}` },
     });
+    // A deleted, unpublished attempt has no saved work to supersede an earlier publication.
+    if (attempt.status === 404 && !published) continue;
     if (!attempt.ok) throw new Error(`GitHub review run lookup failed: ${attempt.status}`);
     const record: unknown = await attempt.json();
     if (!isRecord(record) || typeof record.head_sha !== 'string' || !shaPattern.test(record.head_sha)) {

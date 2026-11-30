@@ -106,6 +106,20 @@ for (const saved of [false, true]) test(`a newer unfinished Check cannot hide pu
   assert.deepEqual(result, saved ? null : { id: '99', attempt: '2', baseSha: base });
 });
 
+for (const status of [404, 403, 503]) test(`a missing unpublished run does not hide an older success: HTTP ${status}`, async () => {
+  const newer = { ...publishedCheck, id: 101, conclusion: 'failure',
+    external_id: publishedCheck.external_id.replace(':99:2', ':98:1') };
+  const lookup = duplicateLookup(async (input) => {
+    const url = String(input);
+    if (url.includes('/check-runs?')) return Response.json({ check_runs: [publishedCheck, newer] });
+    if (url.endsWith('/98/attempts/1')) return new Response(null, { status });
+    assert.ok(url.endsWith('/99/attempts/2'));
+    return Response.json(publishedAttempt);
+  });
+  if (status === 404) assert.deepEqual(await lookup, { id: '99', attempt: '2', baseSha: base });
+  else await assert.rejects(lookup, new RegExp(`review run lookup failed: ${status}`));
+});
+
 for (const [name, overrides] of Object.entries({
   'base SHA': { external_id: publishedCheck.external_id.replace(base, reviewed) },
   'head SHA': { external_id: publishedCheck.external_id.replace(current, reviewed) },
