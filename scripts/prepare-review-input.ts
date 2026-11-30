@@ -2,19 +2,18 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { groupReviewThreads, readDiscussion, runGh, type DiscussionBaseline, type Run } from './refresh-review-discussion.ts';
+import { runCommand, safeDiffOptions, type CommandRunner } from './git.ts';
+import { groupReviewThreads, readDiscussion, type DiscussionBaseline } from './refresh-review-discussion.ts';
+import { requiredEnv } from './review-protocol.ts';
 import type { SourceAttribution } from './attribute-review-sources.ts';
 import { prepareReviewWorkspace } from './prepare-review-workspace.ts';
 import type { ReviewProgress } from './review-request.ts';
 import type { ReviewSnapshot } from './resolve-review-snapshot.ts';
 import { writeReviewInput, type ReviewMaterial } from './write-review-input.ts';
 
-export async function prepareReviewInput(snapshot: ReviewSnapshot, discussionSnapshot: Awaited<ReturnType<typeof readDiscussion>>, run: Run = runGh) {
+export async function prepareReviewInput(snapshot: ReviewSnapshot, discussionSnapshot: Awaited<ReturnType<typeof readDiscussion>>, run: CommandRunner = runCommand) {
   const env = process.env;
-  const required = (name: string) => {
-    if (!env[name]) throw new Error(`Missing ${name}`);
-    return env[name]!;
-  };
+  const required = requiredEnv;
   const repository = required('REVIEW_REPOSITORY');
   const pull = required('REVIEW_PULL_NUMBER');
   const target = required('REVIEW_TARGET_PATH');
@@ -112,7 +111,7 @@ export async function prepareReviewInput(snapshot: ReviewSnapshot, discussionSna
   const completed = new Set(progress.ledger
     .filter(({ status }) => status === 'complete' || status === 'source_reviewed')
     .map(({ path: filename }) => filename));
-  const gitArgs = ['-C', target, '--no-pager', '--literal-pathspecs', 'diff', '--no-ext-diff', '--no-textconv', '--no-renames'];
+  const gitArgs = ['-C', target, '--no-pager', '--literal-pathspecs', 'diff', ...safeDiffOptions, '--no-renames'];
   for (const [range, comparison] of comparisons) {
     const files = (await run('git', [...gitArgs, '--name-only', '-z', range, '--'])).split('\0').filter(Boolean);
     for (const filename of files) {

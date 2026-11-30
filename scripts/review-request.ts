@@ -3,6 +3,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 
+import { isMainModule, repositoryPattern, shaPattern } from './review-protocol.ts';
 import type { SourceAttribution } from './attribute-review-sources.ts';
 import type { CoverageEntry } from './review-coverage.ts';
 
@@ -61,7 +62,7 @@ export type DefaultReviewPlan = {
   previous_status: ReviewCoverage['status'] | null;
 };
 
-const sha = /^[0-9a-f]{40}$/;
+const sha = shaPattern;
 
 export function buildReviewRequest(input: {
   source?: string;
@@ -78,7 +79,7 @@ export function buildReviewRequest(input: {
   now?: string;
 }): ReviewRequest {
   const source = input.source === 'thread' || input.source === 'pr_comment' ? input.source : 'automatic';
-  if (!/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(input.repository)) throw new Error('Invalid review repository');
+  if (!repositoryPattern.test(input.repository)) throw new Error('Invalid review repository');
   if (!Number.isInteger(input.pullNumber) || input.pullNumber < 1) throw new Error('Invalid review pull number');
   for (const value of [input.baseSha, input.headSha]) if (!sha.test(value)) throw new Error('Invalid review snapshot');
   const comparisonStart = input.comparisonStart ?? input.baseSha;
@@ -265,4 +266,4 @@ export async function main() {
   await appendFile(process.env.GITHUB_OUTPUT!, `inventory_digest=${inventoryDigest(coverage.ledger.map((entry) => entry.path))}\ncomparison_start=${request.comparison_start}\ncontext_digest=${createHash('sha256').update(contextText).digest('hex')}\n`);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) main().catch((error) => { console.error(error); process.exitCode = 1; });
+if (isMainModule(import.meta.url)) main().catch((error) => { console.error(error); process.exitCode = 1; });

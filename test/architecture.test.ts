@@ -83,3 +83,39 @@ test('Pi extensions depend only on scripts and never form reverse dependencies f
     );
   }
 });
+
+test('CLI entrypoints use canonical pathToFileURL matching instead of fragile file:// template strings', () => {
+  for (const file of productionFiles) {
+    const text = readFileSync(path.join(root, file), 'utf8');
+    assert.doesNotMatch(
+      text,
+      /import\.meta\.url\s*===\s*`file:\/\//,
+      `${file} must use isMainModule() or pathToFileURL(process.argv[1]).href`,
+    );
+  }
+});
+
+test('foundation modules stay low-level with no upward imports into domain or orchestration scripts', () => {
+  const foundation = new Set([
+    'scripts/review-protocol.ts',
+    'scripts/github-api.ts',
+    'scripts/git.ts',
+    'scripts/review-result.ts',
+    'scripts/review-language.ts',
+    'scripts/review-budget.ts',
+    'scripts/review-pricing.ts',
+    'scripts/review-usage.ts',
+    'scripts/publication.ts',
+    'scripts/review-diff-lines.ts',
+    'scripts/write-review-input.ts',
+    'scripts/load-review-prompt.ts',
+  ]);
+  for (const file of foundation) {
+    const deps = collectLocalImports(file);
+    assert.deepEqual(
+      deps.filter(dep => !foundation.has(dep)),
+      [],
+      `Foundation module ${file} must depend only on foundation modules`,
+    );
+  }
+});

@@ -1,9 +1,20 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import {
+  auditCheckName,
+  isRecord,
+  matchAutomaticCheckRun,
+  repositoryPattern,
+  shaPattern,
+  workspaceArtifactName,
+} from './review-protocol.ts';
+import {
+  defaultGithubApi,
+  githubGraphqlRepository,
+  githubHeaders,
+  githubPaginate,
+  githubRequest,
+} from './github-api.ts';
+import { gitHeadCommits, gitMergeBase } from './git.ts';
 
-const exec = promisify(execFile);
-const checkName = 'Agentic Review / audit';
-const shaPattern = /^[0-9a-f]{40}$/;
 const batchSize = 100;
 
 type Checkpoint = { headSha: string; runId: string };
@@ -33,53 +44,45 @@ type WorkspaceArtifactOptions = {
 };
 
 type RecordValue = Record<string, unknown>;
-
-function isRecord(value: unknown): value is RecordValue {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function automaticReviewRun(externalId: unknown, sha: string, repositoryId: string, pullNumber: string, baseSha: string | undefined) {
-  const parts = typeof externalId === 'string' ? externalId.split(':') : [];
-  if (parts.length === 7
-    && parts[0] === repositoryId
-    && parts[1] === pullNumber
-    && (baseSha === undefined || parts[2] === baseSha)
-    && parts[3] === sha
-    && parts[4] === 'automatic'
-    && /^[0-9]+$/.test(parts[5]!)
-    && /^[0-9]+$/.test(parts[6]!)) {
-    return { id: parts[5]!, attempt: parts[6]!, baseSha: parts[2]! };
-  }
-  return null;
-}
-
 type AutomaticReviewOptions = Omit<FindOptions, 'commits' | 'graphql'> & { headSha: string; api?: string };
 
 // Check identity owns target-snapshot matching for admission and artifact recovery alike.
 export async function findAutomaticReviewAttempts({
   repository, repositoryId, pullNumber, baseSha, headSha, appSlug, token,
-  api = 'https://api.github.com', fetchImpl = fetch,
+  api = defaultGithubApi, fetchImpl = fetch,
 }: AutomaticReviewOptions) {
-  const candidates: Array<{ checkId: number; run: NonNullable<ReturnType<typeof automaticReviewRun>>; published: boolean; complete: boolean }> = [];
-  for (let page = 1; ; page++) {
-    const query = new URLSearchParams({ check_name: checkName, filter: 'all', per_page: '100', page: String(page) });
-    const response = await fetchImpl(`${api}/repos/${repository}/commits/${headSha}/check-runs?${query}`, {
-      headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}` },
+  const checks = await githubPaginate<unknown>(async (page) => {
+    const query = new URLSearchParams({ check_name: auditCheckName, filter: 'all', per_page: '100', page: String(page) });
+    const body = await githubRequest<unknown>({
+      url: `${api}/repos/${repository}/commits/${headSha}/check-runs?${query}`,
+      token,
+      fetchImpl,
+      errorLabel: 'GitHub audit check lookup failed',
     });
-    if (!response.ok) throw new Error(`GitHub audit check lookup failed: ${response.status}`);
-    const body: unknown = await response.json();
     if (!isRecord(body) || !Array.isArray(body.check_runs)) throw new Error('Invalid GitHub audit check response');
-    for (const check of body.check_runs) {
-      if (!isRecord(check)) throw new Error('Invalid GitHub audit check response');
-      if (check.name !== checkName || !isRecord(check.app) || check.app.slug !== appSlug) continue;
-      const run = automaticReviewRun(check.external_id, headSha, repositoryId, pullNumber, baseSha);
-      if (!run) continue;
-      if (typeof check.id !== 'number' || !Number.isSafeInteger(check.id) || check.id < 1) throw new Error('Invalid GitHub audit check identity');
-      const complete = check.status === 'completed' && check.conclusion === 'success';
-      candidates.push({ checkId: check.id, run, complete,
-        published: complete || check.status === 'completed' && check.conclusion === 'action_required' });
+    return body.check_runs;
+  });
+  const candidates: Array<{
+    checkId: number;
+    run: NonNullable<ReturnType<typeof matchAutomaticCheckRun>>;
+    published: boolean;
+    complete: boolean;
+  }> = [];
+  for (const check of checks) {
+    if (!isRecord(check)) throw new Error('Invalid GitHub audit check response');
+    if (check.name !== auditCheckName || !isRecord(check.app) || check.app.slug !== appSlug) continue;
+    const run = matchAutomaticCheckRun(check.external_id, { repositoryId, pullNumber, headSha, baseSha });
+    if (!run) continue;
+    if (typeof check.id !== 'number' || !Number.isSafeInteger(check.id) || check.id < 1) {
+      throw new Error('Invalid GitHub audit check identity');
     }
-    if (body.check_runs.length < 100) break;
+    const complete = check.status === 'completed' && check.conclusion === 'success';
+    candidates.push({
+      checkId: check.id,
+      run,
+      complete,
+      published: complete || (check.status === 'completed' && check.conclusion === 'action_required'),
+    });
   }
   // Publication rejects superseded runs; Check creation order selects the latest delivered attempt, as in latestAutomaticRun.
   return candidates.sort((a, b) => b.checkId - a.checkId);
@@ -87,7 +90,7 @@ export async function findAutomaticReviewAttempts({
 
 export async function findPublishedAutomaticReview({
   source, runAttempt, repository, repositoryId, pullNumber, baseSha, headSha, appSlug, token,
-  controlRepository, controlSha, controlToken, api = 'https://api.github.com', fetchImpl = fetch,
+  controlRepository, controlSha, controlToken, api = defaultGithubApi, fetchImpl = fetch,
 }: AutomaticReviewOptions & {
   source: string;
   runAttempt: string;
@@ -97,11 +100,13 @@ export async function findPublishedAutomaticReview({
 }) {
   // An explicit rerun requests a new assessment; fresh dispatches skip only a matching complete publication.
   if (source !== 'automatic' || runAttempt !== '1') return null;
-  const candidates = await findAutomaticReviewAttempts({ repository, repositoryId, pullNumber, baseSha, headSha, appSlug, token, api, fetchImpl });
+  const candidates = await findAutomaticReviewAttempts({
+    repository, repositoryId, pullNumber, baseSha, headSha, appSlug, token, api, fetchImpl,
+  });
   if (!candidates.some(candidate => candidate.complete)) return null;
   for (const { run, complete, published } of candidates) {
     const attempt = await fetchImpl(`${api}/repos/${controlRepository}/actions/runs/${run.id}/attempts/${run.attempt}`, {
-      headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${controlToken}` },
+      headers: githubHeaders(controlToken),
     });
     // A deleted, unpublished attempt has no saved work to supersede an earlier publication.
     if (attempt.status === 404 && !published) continue;
@@ -113,8 +118,10 @@ export async function findPublishedAutomaticReview({
     if (record.head_sha !== controlSha) continue;
     if (published) return complete ? run : null;
     // Publication and archiving precede Check completion; a failed Check update must not hide saved work.
-    if (await findReviewWorkspaceArtifact({ repository: controlRepository, repositoryId, pullNumber, source: 'automatic',
-      runId: run.id, runAttempt: run.attempt, token: controlToken, api, fetchImpl })) return null;
+    if (await findReviewWorkspaceArtifact({
+      repository: controlRepository, repositoryId, pullNumber, source: 'automatic',
+      runId: run.id, runAttempt: run.attempt, token: controlToken, api, fetchImpl,
+    })) return null;
   }
   return null;
 }
@@ -134,11 +141,11 @@ query Checkpoints($owner: String!, $name: String!, ${oids}) {
 }
 fragment Checkpoint on Commit {
   oid
-  checkSuites(first: 100, filterBy: { checkName: "${checkName}" }) {
+  checkSuites(first: 100, filterBy: { checkName: "${auditCheckName}" }) {
     nodes {
       app { slug }
       checkRuns(first: ${runs}, filterBy: {
-        checkName: "${checkName}",
+        checkName: "${auditCheckName}",
         checkType: ALL,
         statuses: [COMPLETED],
         conclusions: [SUCCESS]
@@ -185,8 +192,8 @@ export function reviewedCheck(
 
     for (const check of suite.checkRuns.nodes) {
       if (!isRecord(check)) throw new Error('Invalid GitHub GraphQL checkpoint response');
-      if (check.name !== checkName || check.status !== 'COMPLETED' || check.conclusion !== 'SUCCESS') continue;
-      const run = automaticReviewRun(check.externalId, sha, repositoryId, pullNumber, baseSha);
+      if (check.name !== auditCheckName || check.status !== 'COMPLETED' || check.conclusion !== 'SUCCESS') continue;
+      const run = matchAutomaticCheckRun(check.externalId, { repositoryId, pullNumber, headSha: sha, baseSha });
       if (run) return { runId: `${run.id}:${run.attempt}`, baseSha: run.baseSha };
     }
   }
@@ -195,32 +202,23 @@ export function reviewedCheck(
 
 export async function findReviewCheckpoint({
   commits, repository, repositoryId, pullNumber, baseSha, appSlug, token,
-  graphql = 'https://api.github.com/graphql', fetchImpl = fetch,
+  graphql, fetchImpl = fetch,
 }: FindOptions) {
   const [owner, name] = repository.split('/');
   for (let offset = 0; offset < commits.length; offset += batchSize) {
     const batch = commits.slice(offset, offset + batchSize);
     const variables: Record<string, string> = { owner, name };
     batch.forEach((commit, index) => { variables[`oid${index}`] = commit; });
-    const response = await fetchImpl(graphql, {
-      method: 'POST',
-      headers: {
-        Accept: 'application/vnd.github+json',
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-        'X-GitHub-Api-Version': '2022-11-28',
-      },
-      body: JSON.stringify({ query: checkpointQuery(batch.length), variables }),
+    const repo = await githubGraphqlRepository({
+      graphql,
+      token,
+      query: checkpointQuery(batch.length),
+      variables,
+      fetchImpl,
+      label: 'checkpoint',
     });
-    if (!response.ok) throw new Error(`GitHub GraphQL checkpoint lookup failed: ${response.status}`);
-
-    const body: unknown = await response.json();
-    if (!isRecord(body) || (Array.isArray(body.errors) && body.errors.length)
-      || !isRecord(body.data) || !isRecord(body.data.repository)) {
-      throw new Error('Invalid GitHub GraphQL checkpoint response');
-    }
     for (const [index, sha] of batch.entries()) {
-      const commit = body.data.repository[`c${index}`];
+      const commit = repo[`c${index}`];
       if (!isRecord(commit)) throw new Error('Invalid GitHub GraphQL checkpoint response');
       const runId = reviewedRunId(commit, sha, repositoryId, pullNumber, baseSha, appSlug);
       if (runId) return { headSha: sha, runId } satisfies Checkpoint;
@@ -230,21 +228,15 @@ export async function findReviewCheckpoint({
 }
 
 export async function findReviewWorkspaceArtifact({
-  repository, repositoryId, pullNumber, source, runId, runAttempt, token, api = 'https://api.github.com', fetchImpl = fetch,
+  repository, repositoryId, pullNumber, source, runId, runAttempt, token,
+  api = defaultGithubApi, fetchImpl = fetch,
 }: WorkspaceArtifactOptions) {
-  const response = await fetchImpl(
-    `${api}/repos/${repository}/actions/runs/${runId}/artifacts?per_page=100`,
-    {
-      headers: {
-        Accept: 'application/vnd.github+json',
-        Authorization: `Bearer ${token}`,
-        'X-GitHub-Api-Version': '2022-11-28',
-      },
-    },
-  );
-  if (!response.ok) throw new Error(`GitHub artifact lookup failed: ${response.status}`);
-
-  const body: unknown = await response.json();
+  const body = await githubRequest<unknown>({
+    url: `${api}/repos/${repository}/actions/runs/${runId}/artifacts?per_page=100`,
+    token,
+    fetchImpl,
+    errorLabel: 'GitHub artifact lookup failed',
+  });
   if (!isRecord(body) || !Array.isArray(body.artifacts)) {
     throw new Error('Invalid GitHub artifact response');
   }
@@ -255,7 +247,7 @@ export async function findReviewWorkspaceArtifact({
       throw new Error('Invalid GitHub artifact response');
     }
   }
-  const name = `review-completed-workspace-${repositoryId}-${pullNumber}-${source}-${runId}-${runAttempt}`;
+  const name = workspaceArtifactName({ published: true, repositoryId, pullNumber, source, runId, runAttempt });
   const artifact = body.artifacts.find((item) => item.name === name && !item.expired);
   if (!artifact) return null;
   return String(artifact.id);
@@ -301,21 +293,18 @@ export async function main() {
     || !token || !controlRepository || !controlToken) {
     throw new Error('Missing review checkpoint environment');
   }
-  if (!/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(repository)
+  if (!repositoryPattern.test(repository)
     || !/^[0-9]+$/.test(repositoryId)
     || !/^[0-9]+$/.test(pullNumber)
     || !shaPattern.test(baseSha)
     || !shaPattern.test(headSha)
     || !/^[A-Za-z0-9-]+$/.test(appSlug)
-    || !/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(controlRepository)) {
+    || !repositoryPattern.test(controlRepository)) {
     throw new Error('Invalid review checkpoint environment');
   }
 
-  const { stdout: mergeBaseOutput } = await exec('git', ['-C', targetPath, 'merge-base', baseSha, headSha]);
-  const mergeBase = mergeBaseOutput.trim();
-  if (!shaPattern.test(mergeBase)) throw new Error('Invalid merge base');
-  const { stdout } = await exec('git', ['-C', targetPath, 'rev-list', '--topo-order', headSha, `^${mergeBase}`]);
-  const commits = stdout.trim() ? stdout.trim().split('\n') : [];
+  const mergeBase = await gitMergeBase(targetPath, baseSha, headSha);
+  const commits = await gitHeadCommits(targetPath, mergeBase, headSha);
   // Candidates are all ancestors of the current head; a merge's net change (including conflict resolution) still enters the focus diff.
   // This round's Check on the same head exists before the query; query ALL so LATEST cannot hide older successful records.
   // Unchanged completions may carry over; the agent reopens indirect impact along the increment as needed.

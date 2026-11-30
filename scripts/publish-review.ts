@@ -1,9 +1,10 @@
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
+import { access, appendFile, readFile, writeFile } from 'node:fs/promises';
+import { defaultGithubApi, githubPaginate, githubRequest } from './github-api.ts';
 import { createPublication, finishPublication, publicationSummary, type PublicationOperation } from './publication.ts';
 import { parseReviewCoverage, pendingCoverage } from './review-coverage.ts';
-import { access, appendFile, readFile, writeFile } from 'node:fs/promises';
-import { pathToFileURL } from 'node:url';
+import { isMainModule, matchAutomaticCheckRun, repositoryPattern, requiredEnv, shaPattern } from './review-protocol.ts';
 import { findingLabels, parseReviewResult, threadStatuses, type FindingLabel, type ReviewResult } from './review-result.ts';
 import { parseReviewUsage, reviewMetadataStart, reviewMetadataEnd, type ReviewUsage } from './review-usage.ts';
 import { findingLabelFromText, findingLabelText, parseReviewLanguage, reportHeading, reviewText, statusLabelText, type ReviewLanguage } from './review-language.ts';
@@ -60,30 +61,16 @@ type ReviewThread = {
   comments: { nodes: Array<{ databaseId: number }> };
 };
 
-async function github<T>(fetchImpl: typeof fetch, api: string, token: string, route: string, init: RequestInit = {}) {
-  const response = await fetchImpl(`${api}${route}`, {
-    ...init,
-    headers: {
-      Accept: 'application/vnd.github+json',
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-      'X-GitHub-Api-Version': '2022-11-28',
-      ...init.headers,
-    },
-  });
-  const body = await response.text();
-  if (!response.ok) throw new Error(`GitHub API ${response.status}: ${body}`);
-  return (body ? JSON.parse(body) : undefined) as T;
+function github<T>(fetchImpl: typeof fetch, api: string, token: string, route: string, init: RequestInit = {}) {
+  return githubRequest<T>({ url: `${api}${route}`, token, init, fetchImpl });
 }
 
-async function listPullRecords<T>(fetchImpl: typeof fetch, api: string, token: string, route: string) {
-  const records: T[] = [];
-  for (let page = 1; ; page++) {
+function listPullRecords<T>(fetchImpl: typeof fetch, api: string, token: string, route: string) {
+  return githubPaginate<T>(async (page) => {
     const batch = await github<T[]>(fetchImpl, api, token, `${route}?per_page=100&page=${page}`);
     if (!Array.isArray(batch)) throw new Error(`Invalid GitHub list: ${route}`);
-    records.push(...batch);
-    if (batch.length < 100) return records;
-  }
+    return batch;
+  });
 }
 
 async function reviewThreads(
@@ -243,11 +230,11 @@ export async function publishReview({
   fetchImpl = fetch,
   publication = createPublication(language),
 }: PublishOptions) {
-  if (!/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(repository)) throw new Error('Invalid repository');
+  if (!repositoryPattern.test(repository)) throw new Error('Invalid repository');
   if (!Number.isInteger(pullNumber) || pullNumber < 1) throw new Error('Invalid pull number');
   if (!/^[A-Za-z0-9-]+\[bot\]$/.test(botLogin)) throw new Error('Invalid review bot login');
-  if (!/^[0-9a-f]{40}$/.test(expectedHeadSha)) throw new Error('Invalid review head');
-  if (previousHeadSha && !/^[0-9a-f]{40}$/.test(previousHeadSha)) throw new Error('Invalid previous review head');
+  if (!shaPattern.test(expectedHeadSha)) throw new Error('Invalid review head');
+  if (previousHeadSha && !shaPattern.test(previousHeadSha)) throw new Error('Invalid previous review head');
 
   if (!publicationId) throw new Error('Missing publication identity');
   if (!Number.isSafeInteger(runId) || runId < 1) throw new Error('Invalid review run id');
@@ -474,20 +461,20 @@ export async function latestAutomaticRun({ api, token, repository, repositoryId,
   fetchImpl: typeof fetch;
 }) {
   const firstChecks = new Map<number, number>();
-  for (let page = 1; ; page++) {
-    // The default latest filter keeps only the newest Check of a name; a rerun of an older run would hide newer runs, so read the full history.
+  // The default latest filter keeps only the newest Check of a name; a rerun of an older run would hide newer runs, so read the full history.
+  const checks = await githubPaginate(async (page) => {
     const body = await github<{ check_runs?: Array<{ id: number; external_id?: string | null; app?: { slug?: string } | null }> }>(fetchImpl, api, token,
       `/repos/${repository}/commits/${headSha}/check-runs?filter=all&per_page=100&page=${page}`);
     if (!Array.isArray(body.check_runs)) throw new Error('Invalid check run page');
-    for (const check of body.check_runs) {
-      const parts = check.app?.slug === appSlug ? check.external_id?.split(':') ?? [] : [];
-      if (parts.length === 7 && parts[0] === repositoryId && parts[1] === String(pullNumber) && parts[3] === headSha
-        && parts[4] === 'automatic' && /^[0-9]+$/.test(parts[5])) {
-        const runId = Number(parts[5]);
-        firstChecks.set(runId, Math.min(firstChecks.get(runId) ?? Infinity, check.id));
-      }
+    return body.check_runs;
+  });
+  for (const check of checks) {
+    if (check.app?.slug !== appSlug) continue;
+    const run = matchAutomaticCheckRun(check.external_id, { repositoryId, pullNumber: String(pullNumber), headSha });
+    if (run) {
+      const runId = Number(run.id);
+      firstChecks.set(runId, Math.min(firstChecks.get(runId) ?? Infinity, check.id));
     }
-    if (body.check_runs.length < 100) break;
   }
   let latest = 0;
   let lastCheck = 0;
@@ -599,12 +586,6 @@ function optionalNumber(value: string | undefined) {
   return value === undefined || value === '' ? undefined : Number(value);
 }
 
-function requiredEnv(name: string) {
-  const value = process.env[name];
-  if (!value) throw new Error(`Missing ${name}`);
-  return value;
-}
-
 export async function main() {
   const language = parseReviewLanguage(process.env.REVIEW_LANGUAGE);
   const publication = createPublication(language);
@@ -639,13 +620,13 @@ export async function main() {
       language,
       publication, publicationId: requiredEnv('REVIEW_RUN_URL'), result, footer, runUrl: requiredEnv('REVIEW_RUN_URL'),
       runId: Number(requiredEnv('REVIEW_RUN_ID')),
-      latestAutomaticRun: () => latestAutomaticRun({ api: process.env.GITHUB_API_URL ?? 'https://api.github.com', token: requiredEnv('GH_TOKEN'),
+      latestAutomaticRun: () => latestAutomaticRun({ api: process.env.GITHUB_API_URL ?? defaultGithubApi, token: requiredEnv('GH_TOKEN'),
         repository: request.repository, repositoryId: requiredEnv('REVIEW_REPOSITORY_ID'), pullNumber: request.pull_number,
         headSha: request.head_sha, appSlug: requiredEnv('REVIEW_BOT_LOGIN').replace(/\[bot\]$/, ''), fetchImpl: fetch }),
       repository: request.repository, pullNumber: request.pull_number, expectedHeadSha: request.head_sha,
       previousHeadSha: process.env.REVIEW_CHECKPOINT_HEAD ?? '',
       botLogin: requiredEnv('REVIEW_BOT_LOGIN'), token: requiredEnv('GH_TOKEN'),
-      api: process.env.GITHUB_API_URL ?? 'https://api.github.com',
+      api: process.env.GITHUB_API_URL ?? defaultGithubApi,
       requestSource: request.source, requestCommentId: request.comment_id ?? '',
       requestRootCommentId: request.root_comment_id ?? '',
       threadReplyOnly: request.source === 'thread' && coverage.scope.mode === 'focused',
@@ -700,7 +681,7 @@ export async function main() {
   }
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMainModule(import.meta.url)) {
   main().catch((error: unknown) => {
     console.error(error);
     process.exitCode = 1;

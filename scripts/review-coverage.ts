@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { isRecord } from './review-protocol.ts';
 import { buildReviewRequest, validateReviewScope, validateReviewRanges, type ReviewCoverage } from './review-request.ts';
 
 export type CoverageEntry = { path: string; status: 'pending' | 'complete' | 'out_of_scope' | 'source_reviewed' };
-const record = (value: unknown): value is Record<string, any> => typeof value === 'object' && value !== null && !Array.isArray(value);
+const record = (value: unknown): value is Record<string, any> => isRecord(value);
 const relative = (value: string) => value.length > 0 && !path.posix.isAbsolute(value) && !value.split('/').some((part) => part === '..' || part === '.');
 
 export function inventoryDigest(files: string[]): string {
@@ -101,11 +102,3 @@ export function validateAuditCheckpoint(coverage: ReviewCoverage, expected: { re
     || r.pull_number !== expected.pullNumber || r.base_sha !== expected.base || r.head_sha !== expected.head
     || r.run_id !== expected.run || r.run_attempt !== expected.attempt) throw new Error('Workspace is not the selected completed audit checkpoint');
 }
-
-async function main() {
-  const workspace = process.env.PREVIOUS_WORKSPACE_PATH!;
-  const coverage = parseReviewCoverage(JSON.parse(await readFile(path.join(workspace, 'review-coverage.json'), 'utf8')));
-  validateAuditCheckpoint(coverage, { repository: process.env.REPOSITORY!, pullNumber: Number(process.env.PULL_NUMBER), base: process.env.CHECKPOINT_BASE!, head: process.env.CHECKPOINT_HEAD!, run: process.env.CHECKPOINT_RUN!, attempt: process.env.CHECKPOINT_ATTEMPT! });
-  await validateCoverageCompletion(coverage, inventoryDigest(coverage.ledger.map((entry) => entry.path)));
-}
-if (import.meta.url === `file://${process.argv[1]}`) main().catch((error) => { console.error(error); process.exitCode = 1; });

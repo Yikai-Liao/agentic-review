@@ -1,8 +1,5 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { gitExec, safeDiffOptions } from './git.ts';
 import type { ReviewResult } from './review-result.ts';
-
-const exec = promisify(execFile);
 
 // New findings are published with the summary in one review, and GitHub rejects the whole review if any line
 // falls outside the PR diff; submission checks lines with GitHub's three-line context and rename detection so
@@ -47,11 +44,11 @@ export function unquotePath(name: string) {
 
 export async function validateCommentLines(target: string, start: string, end: string, comments: ReviewResult['comments']) {
   if (!comments.length) return;
-  const git = (...args: string[]) => exec('git', ['-C', target, '-c', 'core.quotePath=false', '--no-pager', 'diff', '--no-ext-diff',
-    '--no-textconv', '-M', ...args, `${start}..${end}`], { encoding: 'utf8', maxBuffer: Infinity });
+  const git = (...args: string[]) => gitExec(target, ['-c', 'core.quotePath=false', '--no-pager', 'diff',
+    ...safeDiffOptions, '-M', ...args, `${start}..${end}`]);
   // File-level discussions attach only to files changed by the PR, including deleted, renamed, and binary files.
   if (comments.some(comment => comment.line === null)) {
-    const files = new Set((await git('--name-only', '-z')).stdout.split('\0').filter(Boolean));
+    const files = new Set((await git('--name-only', '-z')).split('\0').filter(Boolean));
     const outside = comments.find(comment => comment.line === null && !files.has(comment.path));
     if (outside) {
       throw new Error(`Review comment ${outside.path} is not changed in the PR; attach a file-level finding to the most related changed file and name the affected file in its body.`);
@@ -59,7 +56,7 @@ export async function validateCommentLines(target: string, start: string, end: s
   }
   const anchored = comments.filter(comment => comment.line !== null);
   if (!anchored.length) return;
-  const ranges = commentableRanges((await git('--unified=3')).stdout);
+  const ranges = commentableRanges(await git('--unified=3'));
   for (const comment of anchored) {
     const line = comment.line!;
     const first = comment.start_line ?? line;

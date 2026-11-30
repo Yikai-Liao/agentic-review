@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { appendFile, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { main as attributeSources } from './attribute-review-sources.ts';
 import { findAutomaticReviewAttempts, main as findCheckpoint } from './find-review-checkpoint.ts';
@@ -15,14 +15,11 @@ import { readDiscussion } from './refresh-review-discussion.ts';
 import { validateReviewTrigger } from './validate-review-trigger.ts';
 import { loadReviewPrompt } from './load-review-prompt.ts';
 import { parseReviewLanguage } from './review-language.ts';
+import { isMainModule, requiredEnv, workspaceArtifactName } from './review-protocol.ts';
 import type { ReviewSnapshot } from './resolve-review-snapshot.ts';
 
 const exec = promisify(execFile);
-const required = (name: string) => {
-  const value = process.env[name];
-  if (!value) throw new Error(`Missing ${name}`);
-  return value;
-};
+const required = requiredEnv;
 
 export async function archiveReviewPublisher(control: string) {
   // Read the trusted preparation worktree directly so packing never triggers extra partial-clone downloads.
@@ -54,8 +51,10 @@ async function restoreRequestedWorkspace(repositoryId: string, pull: string, dir
     accept: async workspace => {
       if (automatic && (!workspace.published || workspace.source !== 'automatic'
         || !matching.has(`${workspace.runId}:${workspace.runAttempt}`))) return false;
-      const prefix = workspace.published ? 'review-completed-workspace' : 'review-workspace';
-      await downloadWorkspace(workspace.runId, `${prefix}-${repositoryId}-${pull}-${workspace.source}-${workspace.runId}-${workspace.runAttempt}`, directory);
+      await downloadWorkspace(workspace.runId, workspaceArtifactName({
+        published: workspace.published, repositoryId, pullNumber: pull,
+        source: workspace.source, runId: workspace.runId, runAttempt: workspace.runAttempt,
+      }), directory);
       if (!automatic) return true;
       const coverage = parseReviewCoverage(JSON.parse(await readFile(path.join(directory, 'review-coverage.json'), 'utf8')));
       if (coverage.request.base_sha === snapshot.baseSha && coverage.request.head_sha === snapshot.headSha) {
@@ -75,8 +74,10 @@ async function restoreRequestedWorkspace(repositoryId: string, pull: string, dir
 async function restoreCheckpoint(repositoryId: string, pull: string, snapshot: ReviewSnapshot, directory: string) {
   const checkpoint = await findCheckpoint();
   if (!checkpoint) return null;
-  await downloadWorkspace(checkpoint.runId,
-    `review-completed-workspace-${repositoryId}-${pull}-automatic-${checkpoint.runId}-${checkpoint.runAttempt}`, directory);
+  await downloadWorkspace(checkpoint.runId, workspaceArtifactName({
+    published: true, repositoryId, pullNumber: pull,
+    source: 'automatic', runId: checkpoint.runId, runAttempt: checkpoint.runAttempt,
+  }), directory);
   const coverage = parseReviewCoverage(JSON.parse(await readFile(path.join(directory, 'review-coverage.json'), 'utf8')));
   validateAuditCheckpoint(coverage, { repository: snapshot.repository, pullNumber: Number(pull), base: snapshot.baseSha,
     head: checkpoint.headSha, run: checkpoint.runId, attempt: checkpoint.runAttempt });
@@ -163,6 +164,6 @@ export async function main() {
   ].join('\n'));
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMainModule(import.meta.url)) {
   main().catch(error => { console.error(error); process.exitCode = 1; });
 }

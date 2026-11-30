@@ -1,18 +1,15 @@
-import { execFile, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { promisify } from 'node:util';
 import { checkpointQuery, reviewedCheck } from './find-review-checkpoint.ts';
-import { request } from './list-review-associations.ts';
+import { gitChangedFiles, gitExec, gitMergeBase } from './git.ts';
+import { githubGraphqlRepository } from './github-api.ts';
 import { fetchReviewCommits } from './prepare-review-sources.ts';
+import { isMainModule, isRecord, repositoryPattern, shaPattern } from './review-protocol.ts';
 
-const exec = promisify(execFile);
 const batchSize = 50;
 // Each source has up to 100 suites × 100 runs; small batches stay within the GraphQL node limit.
 const checkBatchSize = 10;
-const shaPattern = /^[0-9a-f]{40}$/;
-const repositoryPattern = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/;
 
 export type SourcePullRequest = { number: number; title: string; url: string };
 
@@ -31,14 +28,6 @@ export const emptyAttribution: SourceAttribution = { reviewed: [], composition: 
 type Source = SourcePullRequest & { head: string; reviewed: boolean; base: string };
 type FileState = 'reviewed' | 'composition' | 'direct';
 const rank: Record<FileState, number> = { reviewed: 0, composition: 1, direct: 2 };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-async function git(target: string, args: string[]) {
-  return (await exec('git', ['-C', target, ...args], { encoding: 'utf8', maxBuffer: 1 << 28 })).stdout;
-}
 
 // Reads every `rev:path` blob in one process; a missing file at that revision returns null.
 function blobIds(target: string, specs: string[]): Promise<Array<string | null>> {
@@ -89,8 +78,14 @@ async function mergedSources(options: AttributeOptions, steps: string[]) {
   const [owner, name] = options.repository.split('/');
   const sources = new Map<string, Source>();
   for (const batch of batches(steps)) {
-    const result = await request(options.graphql ?? 'https://api.github.com/graphql', options.token,
-      mergedSourceQuery(batch.length), variablesFor(owner!, name!, batch), options.fetchImpl ?? fetch);
+    const result = await githubGraphqlRepository({
+      graphql: options.graphql,
+      token: options.token,
+      query: mergedSourceQuery(batch.length),
+      variables: variablesFor(owner!, name!, batch),
+      fetchImpl: options.fetchImpl,
+      label: 'source',
+    });
     batch.forEach((step, index) => {
       const commit = result[`c${index}`];
       if (!isRecord(commit) || commit.oid !== step || !isRecord(commit.associatedPullRequests)
@@ -119,9 +114,14 @@ async function markReviewed(options: AttributeOptions, sources: Source[]) {
   const [owner, name] = options.repository.split('/');
   for (let offset = 0; offset < sources.length; offset += checkBatchSize) {
     const batch = sources.slice(offset, offset + checkBatchSize);
-    const result = await request(options.graphql ?? 'https://api.github.com/graphql', options.token,
-      checkpointQuery(batch.length, 100),
-      variablesFor(owner!, name!, batch.map((source) => source.head)), options.fetchImpl ?? fetch);
+    const result = await githubGraphqlRepository({
+      graphql: options.graphql,
+      token: options.token,
+      query: checkpointQuery(batch.length, 100),
+      variables: variablesFor(owner!, name!, batch.map((source) => source.head)),
+      fetchImpl: options.fetchImpl,
+      label: 'checkpoint',
+    });
     batch.forEach((source, index) => {
       const commit = result[`c${index}`];
       if (!isRecord(commit)) throw new Error('Invalid GitHub GraphQL checkpoint response');
@@ -146,7 +146,7 @@ export type AttributeOptions = {
 
 export async function attributeReviewSources(options: AttributeOptions): Promise<SourceAttribution> {
   const { targetPath: target, mergeBase, headSha } = options;
-  const steps = (await git(target, ['rev-list', '--first-parent', headSha, `^${mergeBase}`])).split('\n').filter(Boolean);
+  const steps = (await gitExec(target, ['rev-list', '--first-parent', headSha, `^${mergeBase}`])).split('\n').filter(Boolean);
   const sources = await mergedSources(options, steps);
   await markReviewed(options, [...sources.values()]);
   const reviewedSources = [...sources.values()].filter((source) => source.reviewed);
@@ -160,7 +160,7 @@ export async function attributeReviewSources(options: AttributeOptions): Promise
     if (!previous || rank[state] > rank[previous]) states.set(file, state);
   };
   for (const step of steps) {
-    const files = (await git(target, ['diff', '--name-only', '--no-renames', '-z', `${step}^1`, step, '--'])).split('\0').filter(Boolean);
+    const files = await gitChangedFiles(target, `${step}^1..${step}`);
     const source = sources.get(step);
     if (!source?.reviewed) {
       files.forEach((file) => raise(file, 'direct'));
@@ -173,7 +173,7 @@ export async function attributeReviewSources(options: AttributeOptions): Promise
     // and the pre-merge base side has not moved from that start does this step match what the review saw; otherwise
     // (other history carried in by a rebased source, or taking the source version wholesale and dropping base-side
     // changes) the source reviewers never saw this content.
-    const reviewStart = (await git(target, ['merge-base', source.base, source.head])).trim();
+    const reviewStart = (await gitExec(target, ['merge-base', source.base, source.head])).trim();
     const ids = await blobIds(target, comparable.flatMap((file) => [`${step}:${file}`, `${source.head}:${file}`, `${step}^1:${file}`, `${reviewStart}:${file}`]));
     comparable.forEach((file, index) => {
       const same = ids[index * 4] === ids[index * 4 + 1] && ids[index * 4 + 2] === ids[index * 4 + 3];
@@ -207,14 +207,13 @@ export async function main() {
   // Thread requests review only the discussed file and skip source attribution.
   let attribution = emptyAttribution;
   if (source !== 'thread') {
-    const mergeBase = (await git(targetPath, ['merge-base', baseSha, headSha])).trim();
-    if (!shaPattern.test(mergeBase)) throw new Error('Invalid merge base');
+    const mergeBase = await gitMergeBase(targetPath, baseSha, headSha);
     attribution = await attributeReviewSources({ targetPath, repository, repositoryId, mergeBase, headSha, appSlug, token, graphql });
   }
   await writeFile(output, `${JSON.stringify(attribution)}\n`, { encoding: 'utf8', mode: 0o600 });
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMainModule(import.meta.url)) {
   main().catch((error: unknown) => {
     console.error(error);
     process.exitCode = 1;

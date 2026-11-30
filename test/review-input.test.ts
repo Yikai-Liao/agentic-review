@@ -5,11 +5,12 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { type CommandRunner } from '../scripts/git.ts';
 import { prepareReviewInput } from '../scripts/prepare-review-input.ts';
 import { buildReviewRequest, initialReviewCoverage } from '../scripts/review-request.ts';
-import { readDiscussion, type Run } from '../scripts/refresh-review-discussion.ts';
+import { readDiscussion } from '../scripts/refresh-review-discussion.ts';
 
-async function main(run: Run) {
+async function main(run: CommandRunner) {
   const { request } = JSON.parse(readFileSync(process.env.REVIEW_CONTEXT_PATH!, 'utf8'));
   return prepareReviewInput({ repository: request.repository, pullNumber: String(request.pull_number),
     baseSha: request.base_sha, headSha: request.head_sha, metadata: { title: 'Test PR' } },
