@@ -139,6 +139,8 @@ export async function main() {
   ]);
   process.env.REVIEW_PREVIOUS_WORKSPACE_PATH = checkpoint ? previousAudit : '';
   process.env.REVIEW_CHECKPOINT_HEAD = checkpoint?.headSha ?? '';
+  // Validated full coverage of this snapshot supersedes partial carry-over.
+  if (inputs.trigger_source === 'automatic' && checkpoint?.headSha === snapshot.headSha) process.env.REVIEW_PREVIOUS_REQUEST_WORKSPACE_PATH = '';
   const currentDiscussion = await discussion;
   if (currentDiscussion.status === 'rejected') throw currentDiscussion.reason;
   await prepareReviewInput(snapshot, currentDiscussion.value);
@@ -146,7 +148,7 @@ export async function main() {
   const promptPath = path.join(temporary, 'review-prompt.md');
   await writeFile(promptPath, prompt, { mode: 0o600 });
   await appendFile(required('GITHUB_OUTPUT'), [
-    `previous_workspace=${checkpoint ? previousAudit : ''}`, `previous_request_workspace=${previous ? previousRequest : ''}`,
+    `previous_workspace=${checkpoint ? previousAudit : ''}`, `previous_request_workspace=${process.env.REVIEW_PREVIOUS_REQUEST_WORKSPACE_PATH}`,
     `checkpoint_head=${checkpoint?.headSha ?? ''}`, `prompt_path=${promptPath}`, '',
   ].join('\n'));
 }
