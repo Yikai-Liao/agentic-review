@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
-import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -9,6 +9,7 @@ import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { loadReviewPrompt } from '../scripts/load-review-prompt.ts';
 import { buildReviewRequest, initialReviewCoverage } from '../scripts/review-request.ts';
+import { prepareReviewInput } from '../scripts/prepare-review-input.ts';
 import { reviewInputContext } from '../scripts/write-review-input.ts';
 
 const exec = promisify(execFile);
@@ -145,8 +146,8 @@ if(args[0]==='run' && args[1]==='download') {
     REVIEW_REPOSITORY: 'owner/repo', REVIEW_REPOSITORY_ID: '1', REVIEW_PULL_NUMBER: '7', REVIEW_TRIGGER_SOURCE: source, REVIEW_LANGUAGE: 'zh-CN',
     REVIEW_COMMENT_ID: source === 'automatic' ? '' : '456', REVIEW_COMMENT_ROOT_ID: source === 'thread' ? '123' : source === 'automatic' ? '' : '456', REVIEW_COMMENT_BODY: 'Please continue the review',
     REVIEW_SNAPSHOT_PATH: snapshot, REVIEW_APP_SLUG: 'review-app', FIXTURE_SOURCE: source, FIXTURE_AUDIT: previous, FIXTURE_REQUESTED: requested, FIXTURE_DOWNLOADS: downloads };
-  const advance = async () => {
-    await writeFile(path.join(working, 'view.ts'), 'changed after the partial audit');
+  const advance = async (filename = 'view.ts', contents = 'changed after the partial audit') => {
+    await writeFile(path.join(working, filename), contents);
     git('commit', '-qam', 'advance');
     const next = git('rev-parse', 'HEAD');
     git('push', '-q', origin, 'HEAD:continuation');
@@ -228,6 +229,92 @@ for (const currentCheck of [false, true]) test(`A fresh head does not query unre
   await assert.rejects(readFile(f.downloads), { code: 'ENOENT' });
   const manifest = JSON.parse(await readFile(path.join(f.workspace, 'review-workspace/resume-manifest.json'), 'utf8'));
   assert.deepEqual(manifest.pending_files, ['auth.ts', 'view.ts']);
+});
+
+test('An automatic increment keeps a reverted file in startup after a completed checkpoint', async t => {
+  const f = await fixture(t, 'automatic');
+  const file = path.join(f.previous, 'review-coverage.json');
+  const complete = JSON.parse(await readFile(file, 'utf8'));
+  complete.request.head_sha = f.head;
+  complete.scope.ranges[0].comparison_end = f.head;
+  complete.ledger = [{ path: 'auth.ts', status: 'complete' }, { path: 'view.ts', status: 'complete' }];
+  const checkpoint = path.join(f.temporary, 'checkpoint');
+  await cp(f.previous, checkpoint, { recursive: true });
+  await writeFile(path.join(checkpoint, 'review-coverage.json'), JSON.stringify(complete));
+  f.history.head = f.head;
+  f.attempts.push(f.attempt(f.head, '10', '1'));
+  f.requestArtifacts.splice(0, f.requestArtifacts.length, f.artifact('review-completed-workspace-1-7-automatic-10-1'));
+  await f.advance('auth.ts', 'base');
+  await f.prepare({ FIXTURE_CHECKPOINT: checkpoint, FIXTURE_CHECKPOINT_ATTEMPT: '1' });
+
+  const input = path.join(f.temporary, 'review-input.json');
+  const patches = JSON.parse(await readFile(input, 'utf8')).materials.filter((item: { kind: string }) => item.kind === 'changes');
+  const increment = patches.find((item: { title: string; location: string }) => item.title.startsWith("This round's increment") && item.location === 'auth.ts');
+  const wholePr = patches.find((item: { title: string; location: string }) => item.title.startsWith('Whole PR') && item.location === 'view.ts');
+  assert.ok(increment);
+  assert.ok(wholePr);
+  assert.equal(increment.use, 'changes');
+  assert.equal(wholePr.use, 'reference');
+  const startup = reviewInputContext(input, { contextWindow: 272000, maxTokens: 32000 }, {});
+  assert.ok(startup.includes(increment.title));
+  const incrementPatch = await readFile(increment.path, 'utf8');
+  assert.match(incrementPatch, /-reviewed[\s\S]*\+base/);
+  assert.ok(startup.includes(incrementPatch.trim()));
+  assert.ok(!startup.includes(wholePr.title));
+  assert.ok(!startup.includes('+new change'));
+});
+
+test('A source-reviewed thread file remains a startup change', async t => {
+  const f = await fixture(t, 'thread');
+  await f.prepare();
+  const contextPath = path.join(f.temporary, 'review-context/review-context.json');
+  const progressPath = path.join(f.workspace, 'review-workspace/review-progress.json');
+  const context = JSON.parse(await readFile(contextPath, 'utf8'));
+  const progress = JSON.parse(await readFile(progressPath, 'utf8'));
+  context.source_reviewed = ['auth.ts'];
+  progress.ledger.find((entry: { path: string }) => entry.path === 'auth.ts').status = 'source_reviewed';
+  const manifestPath = path.join(f.workspace, 'review-workspace/resume-manifest.json');
+  const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+  manifest.pending_files = manifest.pending_files.filter((filename: string) => filename !== 'auth.ts');
+  await chmod(contextPath, 0o600);
+  await writeFile(contextPath, JSON.stringify(context));
+  await writeFile(progressPath, JSON.stringify(progress));
+  await writeFile(manifestPath, JSON.stringify(manifest));
+
+  const environment = {
+    REVIEW_REPOSITORY: 'owner/repo', REVIEW_PULL_NUMBER: '7',
+    REVIEW_TARGET_PATH: path.join(f.workspace, 'review-target'),
+    REVIEW_BASE_PATH: path.join(f.workspace, 'review-base'),
+    REVIEW_ASSOCIATIONS_PATH: path.join(f.temporary, 'review-associations.json'),
+    REVIEW_CONTEXT_PATH: contextPath, REVIEW_ATTRIBUTION_PATH: path.join(f.temporary, 'review-attribution.json'),
+    REVIEW_WORKSPACE_PATH: path.join(f.workspace, 'review-workspace'),
+    REVIEW_INPUT_PATH: path.join(f.temporary, 'thread-review-input.json'),
+    REVIEW_PREVIOUS_REQUEST_WORKSPACE_PATH: '', REVIEW_PREVIOUS_WORKSPACE_PATH: '',
+  };
+  const previous = new Map(Object.keys(environment).map(key => [key, process.env[key]]));
+  Object.assign(process.env, environment);
+  try {
+    const snapshot = JSON.parse(await readFile(path.join(f.temporary, 'snapshot.json'), 'utf8'));
+    const comments = [{ id: 123, body: 'Original issue', path: 'auth.ts' },
+      { id: 456, in_reply_to_id: 123, body: 'Please recheck', path: 'auth.ts' }];
+    await prepareReviewInput(snapshot, {
+      discussion: { issue_comments: [], inline_comments: comments, reviews: [], threads: [] }, removed_thread_ids: [],
+      baseline: { repository: 'owner/repo', pull: '7', since: '2026-11-30T00:00:00Z',
+        fingerprints: { issue_comments: {}, inline_comments: {}, reviews: {}, threads: {} } },
+    }, async (command, args) => (await exec(command, args)).stdout);
+  } finally {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+
+  const input = path.join(f.temporary, 'thread-review-input.json');
+  const patches = JSON.parse(await readFile(input, 'utf8')).materials.filter((item: { kind: string }) => item.kind === 'changes');
+  assert.equal(progress.ledger.find((entry: { path: string }) => entry.path === 'auth.ts').status, 'source_reviewed');
+  const threadPatch = patches.find((item: { location: string }) => item.location === 'auth.ts');
+  assert.ok(threadPatch);
+  assert.equal(threadPatch.use, 'changes');
 });
 
 for (const checkpointAttempt of ['1', '2']) test(`The latest published snapshot wins: successful attempt=${checkpointAttempt}`, async t => {
