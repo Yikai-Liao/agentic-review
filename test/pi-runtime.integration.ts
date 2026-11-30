@@ -13,7 +13,7 @@ import { parse } from 'yaml';
 const sdkDirectory = process.env.PI_SDK_DIRECTORY;
 if (!sdkDirectory) throw new Error('Set PI_SDK_DIRECTORY to the isolated @earendil-works/pi-coding-agent package directory');
 const sdkPackage = JSON.parse(await readFile(path.join(sdkDirectory, 'package.json'), 'utf8'));
-assert.equal(sdkPackage.version, '1.3.0', 'The SDK under test must match the version bundled with Action v2.30.1');
+assert.equal(sdkPackage.version, '1.7.0', 'The SDK under test must match the version bundled with Action v2.31.0');
 const { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } =
   await import(pathToFileURL(path.join(sdkDirectory, 'dist/index.js')).href);
 const workflow = parse(await readFile(new URL('../.github/workflows/review-execution.yml', import.meta.url), 'utf8'));
