@@ -473,8 +473,6 @@ jobs:
           REVIEW_WORKSPACE_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}#artifacts
           REVIEW_MODEL: openai/${{ vars.REVIEW_AGENT_MODEL }}
           REVIEW_DURATION_SECONDS: ${{ steps.pi-review.outputs.duration_seconds }}
-          REVIEW_INPUT_TOKENS: ${{ steps.pi-review.outputs.input_tokens }}
-          REVIEW_OUTPUT_TOKENS: ${{ steps.pi-review.outputs.output_tokens }}
           REVIEW_COST: ${{ steps.pi-review.outputs.cost }}
         with:
           # The launcher uses only the default read-only token; even if minting the publication token fails, the recoverable scope is saved first.

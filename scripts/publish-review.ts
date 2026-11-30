@@ -15,8 +15,7 @@ type FooterMetadata = {
   model: string;
   thinkingLevel?: string;
   durationSeconds?: number;
-  inputTokens?: number;
-  outputTokens?: number;
+  totalTokens?: number;
   cost?: number;
   controlSha?: string;
   priceKnown?: boolean;
@@ -142,17 +141,14 @@ export function buildFooter({
   model,
   thinkingLevel,
   durationSeconds,
-  inputTokens,
-  outputTokens,
+  totalTokens,
   cost,
   controlSha,
   priceKnown,
 }: FooterMetadata): Footer {
   const details = [thinkingLevel && thinkingLevel !== 'off' ? reviewText(language, `${model}（推理 ${thinkingLevel}）`, `${model} (reasoning ${thinkingLevel})`) : model];
   if (Number.isFinite(durationSeconds)) details.push(reviewText(language, `用时 ${formatDuration(durationSeconds!, language)}`, `Duration ${formatDuration(durationSeconds!, language)}`));
-  if (Number.isFinite(inputTokens) && Number.isFinite(outputTokens)) {
-    details.push(`${formatNumber(inputTokens! + outputTokens!)} token`);
-  }
+  if (Number.isFinite(totalTokens)) details.push(`${formatNumber(totalTokens!)} token`);
   if (cost === undefined || priceKnown === false) details.push(reviewText(language, '费用未提供', 'Cost unavailable'));
   else {
     if (!Number.isFinite(cost) || cost < 0) throw new Error('Invalid review cost');
@@ -634,8 +630,7 @@ export async function main() {
       runUrl: requiredEnv('REVIEW_RUN_URL'), workspaceUrl: requiredEnv('REVIEW_WORKSPACE_URL'),
       model: requiredEnv('REVIEW_MODEL'), thinkingLevel: process.env.REVIEW_THINKING_LEVEL,
       durationSeconds: optionalNumber(process.env.REVIEW_DURATION_SECONDS),
-      inputTokens: optionalNumber(process.env.REVIEW_INPUT_TOKENS),
-      outputTokens: optionalNumber(process.env.REVIEW_OUTPUT_TOKENS), cost: optionalNumber(process.env.REVIEW_COST),
+      totalTokens: usage.total.totalTokens, cost: optionalNumber(process.env.REVIEW_COST),
       controlSha: process.env.GITHUB_SHA, priceKnown: usage.priceKnown,
     });
     const counts = { reviewed: total - pending.length, total, sourceReviewed };

@@ -36,9 +36,9 @@ export function reviewInputContext(file: string, model: { contextWindow: number;
   }
   const indexText = readFileSync(file, 'utf8');
   const index: ReviewInputIndex = JSON.parse(indexText);
-  // The index shares the budget with other material; ordinary input delivers navigation directly, and a large index keeps its file entry.
+  // Keep the full navigation index on disk; startup already names selected sources and the full index path.
   const materials: ReviewInputIndex['materials'] = [
-    { kind: 'metadata', title: 'Review input index', use: 'context', path: file, tokens: countTokens(indexText) },
+    { kind: 'metadata', title: 'Review input index', use: 'reference', path: file, tokens: countTokens(indexText) },
     ...index.materials,
   ];
   const totals = new Map<string, { tokens: number; count: number; candidates: number }>();

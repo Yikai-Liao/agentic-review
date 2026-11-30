@@ -106,10 +106,12 @@ test(`${source}: the CLI publishes by the trusted request and maintains review c
     await writeFile(progressPath, JSON.stringify(progress, null, 2));
     const resultPath = path.join(workspace, 'review-result.json');
     await writeFile(resultPath, JSON.stringify({ body: 'Reviewed the auth change.', comments: [], thread_updates: [], request_reply: null }));
-    const usage = { input: 3, output: 132, cacheRead: 1972, cacheWrite: 41123, totalTokens: 43230,
+    const firstUsage = { input: 3, output: 132, cacheRead: 1972, cacheWrite: 41123, totalTokens: 43230,
       cost: { input: 0.000006, output: 0.00132, cacheRead: 0.0001972, cacheWrite: 0.1028075, total: 0.1043307 } };
+    const totalUsage = { input: 303, output: 1050, cacheRead: 98765, cacheWrite: 83456, totalTokens: 183574,
+      cost: { input: 0.000606, output: 0.0105, cacheRead: 0.0098765, cacheWrite: 0.20864, total: 0.2296225 } };
     const usagePath = path.join(workspace, 'review-usage.json');
-    await writeFile(usagePath, JSON.stringify({ turns: 1, priceKnown: true, first: usage, total: usage }));
+    await writeFile(usagePath, JSON.stringify({ turns: 3, priceKnown: true, first: firstUsage, total: totalUsage }));
     const publishEnv = { ...env, REPOSITORY: 'owner/repo', PULL_NUMBER: '7', BASE_SHA: base, HEAD_SHA: head,
       REVIEW_INVENTORY_DIGEST: outputs.inventory_digest, REVIEW_COMPARISON_START: outputs.comparison_start,
       REVIEW_CONTEXT_DIGEST: outputs.context_digest,
@@ -163,12 +165,14 @@ test(`${source}: the CLI publishes by the trusted request and maintains review c
     await rm(usagePath);
     await assert.rejects(publish(), /review-usage.json/);
     assert.equal(writes.length, 0, 'Missing cost breakdowns must not publish seemingly complete stats');
-    await writeFile(usagePath, JSON.stringify({ turns: 1, priceKnown: true, first: usage, total: usage }));
+    await writeFile(usagePath, JSON.stringify({ turns: 3, priceKnown: true, first: firstUsage, total: totalUsage }));
     await publish();
     assert.equal(writes.length, 1);
     assert.ok((writes[0] as { body: string }).body.includes(bodyFinding));
     assert.equal((writes[0] as { commit_id: string }).commit_id, head);
     assert.match((writes[0] as { body: string }).body, /费用约 \$0\.0032/);
+    assert.match((writes[0] as { body: string }).body, /183\.6K token/);
+    assert.doesNotMatch((writes[0] as { body: string }).body, /43\.2K token/);
     // Usage details reach the Check only through step output; the PR body keeps one line of run info.
     assert.doesNotMatch((writes[0] as { body: string }).body, /首轮缓存命中/);
     const checkTextOutput = (await readFile(outputPath, 'utf8')).split(/^check_text<<(check_text_[\w-]+)\n/m);
