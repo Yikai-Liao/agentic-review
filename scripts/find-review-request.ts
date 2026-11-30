@@ -12,7 +12,7 @@ export async function findLatestReviewWorkspace(options: {
   currentRun?: string;
   api?: string;
   fetchImpl?: typeof fetch;
-  accept?: (workspace: ReviewWorkspace) => boolean;
+  accept?: (workspace: ReviewWorkspace) => boolean | Promise<boolean>;
 }) {
   const fetchImpl = options.fetchImpl ?? fetch;
   const prefixes = [
@@ -40,6 +40,8 @@ export async function findLatestReviewWorkspace(options: {
     return !['automatic', 'pr_comment'].includes(source ?? '') || !/^\d+$/.test(runId ?? '') || !/^\d+$/.test(runAttempt ?? '') || `${runId}:${runAttempt}` === options.currentRun
       ? null
       : { artifactId: String(artifact.id), runId: runId!, runAttempt: runAttempt!, source: source!, published: prefix === prefixes[1], createdAt: typeof artifact.created_at === 'string' ? artifact.created_at : '' };
-  }).filter((candidate): candidate is ReviewWorkspace => candidate !== null && (options.accept?.(candidate) ?? true));
-  return candidates.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || Number(b.runId) - Number(a.runId))[0] ?? null;
+  }).filter((candidate): candidate is ReviewWorkspace => candidate !== null);
+  candidates.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || Number(b.runId) - Number(a.runId));
+  for (const candidate of candidates) if (!options.accept || await options.accept(candidate)) return candidate;
+  return null;
 }

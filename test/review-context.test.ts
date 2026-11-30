@@ -105,7 +105,7 @@ const fs=require('node:fs'), path=require('node:path'); const args=process.argv.
 if(args[0]==='run' && args[1]==='download') {
   if(process.env.GH_TOKEN!=='control-readonly') throw Error('incorrect artifact token');
   const name=args[args.indexOf('--name')+1], directory=args[args.indexOf('--dir')+1];
-  fs.cpSync(name.includes('-pr_comment-')?process.env.FIXTURE_REQUESTED:process.env.FIXTURE_AUDIT,directory,{recursive:true});
+  fs.cpSync(name.includes('-pr_comment-')||name.endsWith('-30-1')?process.env.FIXTURE_REQUESTED:process.env.FIXTURE_AUDIT,directory,{recursive:true});
 } else if(args[0]==='api') {
   if(process.env.GH_TOKEN!=='target-readonly') throw Error('incorrect discussion token');
   if(process.env.FAIL_DISCUSSION==='true') { console.error('discussion unavailable'); process.exit(1); }
@@ -136,29 +136,40 @@ if(args[0]==='run' && args[1]==='download') {
     const current = JSON.parse(await readFile(snapshot, 'utf8'));
     await writeFile(snapshot, JSON.stringify({ ...current, headSha: next }));
   };
-  return { env, workspace, temporary, outputs, previous, head, history, requestArtifacts, artifact, advance, prepare: (extra: Record<string, string> = {}) =>
+  return { env, workspace, temporary, outputs, previous, requested, head, history, requestArtifacts, artifact, advance, prepare: (extra: Record<string, string> = {}) =>
     exec(process.execPath, ['scripts/prepare-review-context.ts'], { env: { ...env, ...extra } }) };
 }
 
-for (const [partial, changed] of [[true, false], [false, false], [true, true]]) test(`Automatic rerun restores only its published partial snapshot: partial=${partial}, changed=${changed}`, async t => {
+for (const [unfinished, changed, newer] of [
+  ['pending', false, false], [null, false, false], ['pending', true, false],
+  ['pending', false, true], ['out_of_scope', false, false],
+] as const) test(`Automatic rerun restores its published unfinished snapshot: unfinished=${unfinished}, changed=${changed}, newer=${newer}`, async t => {
   const f = await fixture(t, 'automatic');
   f.history.head = ''; // No successful audit checkpoint exists for this first PR.
   const file = path.join(f.previous, 'review-coverage.json');
   const coverage = JSON.parse(await readFile(file, 'utf8'));
   coverage.request.head_sha = f.head;
   coverage.scope.ranges[0].comparison_end = f.head;
-  coverage.complete_audit = !partial;
-  coverage.ledger = [{ path: 'auth.ts', status: 'complete' }, { path: 'view.ts', status: partial ? 'pending' : 'complete' }];
+  coverage.complete_audit = !unfinished;
+  coverage.ledger = [{ path: 'auth.ts', status: 'complete' }, { path: 'view.ts', status: unfinished ?? 'complete' }];
   await writeFile(file, JSON.stringify(coverage));
   f.requestArtifacts.splice(0, f.requestArtifacts.length,
     { ...f.artifact('review-workspace-1-7-automatic-30-1'), created_at: '2026-11-03T00:00:00Z' },
     { ...f.artifact('review-completed-workspace-1-7-pr_comment-40-1'), created_at: '2026-11-02T00:00:00Z' },
     f.artifact('review-completed-workspace-1-7-automatic-10-1'));
+  if (newer) {
+    const other = JSON.parse(await readFile(path.join(f.requested, 'review-coverage.json'), 'utf8'));
+    await writeFile(path.join(f.requested, 'review-coverage.json'), JSON.stringify({ ...other,
+      status: 'published', request: { ...other.request, source: 'automatic', comment_id: null, root_comment_id: null, run_id: '30' },
+      scope: { ...other.scope, mode: 'full' },
+    }));
+    f.requestArtifacts.unshift({ ...f.artifact('review-completed-workspace-1-7-automatic-30-1'), created_at: '2026-11-04T00:00:00Z' });
+  }
   if (changed) await f.advance();
   await f.prepare({ GITHUB_RUN_ATTEMPT: '2' });
   const manifest = JSON.parse(await readFile(path.join(f.workspace, 'review-workspace/resume-manifest.json'), 'utf8'));
-  assert.equal(manifest.inherited_from_run, partial && !changed ? '10:1' : null);
-  assert.deepEqual(manifest.pending_files, partial && !changed ? ['view.ts'] : ['auth.ts', 'view.ts']);
+  assert.equal(manifest.inherited_from_run, unfinished && !changed ? '10:1' : null);
+  assert.deepEqual(manifest.pending_files, unfinished && !changed ? ['view.ts'] : ['auth.ts', 'view.ts']);
   const context = JSON.parse(await readFile(path.join(f.temporary, 'review-context/review-context.json'), 'utf8'));
   assert.equal(context.request.source, 'automatic');
   assert.equal(context.default_plan.mode, 'full');

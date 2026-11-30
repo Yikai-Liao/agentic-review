@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { appendFile, readFile, writeFile } from 'node:fs/promises';
+import { appendFile, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
@@ -9,7 +9,7 @@ import { findLatestReviewWorkspace } from './find-review-request.ts';
 import { main as prepareAssociations } from './list-review-associations.ts';
 import { prepareReviewInput } from './prepare-review-input.ts';
 import { checkoutReviewTarget, fetchReviewCommits, prepareReviewBase } from './prepare-review-sources.ts';
-import { parseReviewCoverage, validateAuditCheckpoint, validateCoverageCompletion, inventoryDigest } from './review-coverage.ts';
+import { parseReviewCoverage, validateAuditCheckpoint, validateCoverageCompletion, inventoryDigest, pendingCoverage } from './review-coverage.ts';
 import { main as persistRequest } from './review-request.ts';
 import { readDiscussion } from './refresh-review-discussion.ts';
 import { validateReviewTrigger } from './validate-review-trigger.ts';
@@ -44,17 +44,19 @@ async function restoreRequestedWorkspace(repositoryId: string, pull: string, dir
   const previous = await findLatestReviewWorkspace({
     repositoryId, pullNumber: pull, controlRepository: required('GITHUB_REPOSITORY'), token: required('CONTROL_TOKEN'),
     currentRun: `${required('GITHUB_RUN_ID')}:${required('GITHUB_RUN_ATTEMPT')}`, api: process.env.GITHUB_API_URL,
-    accept: automatic ? workspace => workspace.published && workspace.source === 'automatic' : undefined,
+    accept: async workspace => {
+      if (automatic && (!workspace.published || workspace.source !== 'automatic')) return false;
+      const prefix = workspace.published ? 'review-completed-workspace' : 'review-workspace';
+      await downloadWorkspace(workspace.runId, `${prefix}-${repositoryId}-${pull}-${workspace.source}-${workspace.runId}-${workspace.runAttempt}`, directory);
+      if (!automatic) return true;
+      const coverage = parseReviewCoverage(JSON.parse(await readFile(path.join(directory, 'review-coverage.json'), 'utf8')));
+      if (coverage.request.base_sha === snapshot.baseSha && coverage.request.head_sha === snapshot.headSha
+        && pendingCoverage(coverage, inventoryDigest(coverage.ledger.map(entry => entry.path))).length) return true;
+      await rm(directory, { recursive: true });
+      return false;
+    },
   });
-  if (!previous) return null;
-  const prefix = previous.published ? 'review-completed-workspace' : 'review-workspace';
-  await downloadWorkspace(previous.runId, `${prefix}-${repositoryId}-${pull}-${previous.source}-${previous.runId}-${previous.runAttempt}`, directory);
-  await exec('chmod', ['-R', 'a-w', directory]);
-  if (automatic) {
-    const coverage = parseReviewCoverage(JSON.parse(await readFile(path.join(directory, 'review-coverage.json'), 'utf8')));
-    if (coverage.request.base_sha !== snapshot.baseSha || coverage.request.head_sha !== snapshot.headSha
-      || !coverage.ledger.some(entry => entry.status === 'pending')) return null;
-  }
+  if (previous) await exec('chmod', ['-R', 'a-w', directory]);
   return previous;
 }
 
