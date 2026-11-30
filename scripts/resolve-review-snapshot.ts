@@ -3,53 +3,26 @@ import path from 'node:path';
 import { defaultGithubApi, githubRequest } from './github-api.ts';
 import { isMainModule, reviewSources, shaPattern } from './review-protocol.ts';
 
-export type ReviewSnapshot = {
-  repository: string;
-  pullNumber: string;
-  baseSha: string;
-  headSha: string;
-  metadata: Record<string, unknown>;
-};
+export type ReviewSnapshot = { repository: string; pullNumber: string; baseSha: string; headSha: string; metadata: Record<string, unknown> };
 
 export async function resolveReviewSnapshot(options: {
-  repository: string;
-  repositoryId: string;
-  pullNumber: string;
-  source: string;
-  baseSha: string;
-  headSha: string;
-  token: string;
-  api?: string;
-  fetchImpl?: typeof fetch;
+  repository: string; repositoryId: string; pullNumber: string; source: string;
+  baseSha: string; headSha: string; token: string; api?: string; fetchImpl?: typeof fetch;
 }) {
   if (!(reviewSources as readonly string[]).includes(options.source)) throw new Error('Invalid review trigger source');
   const pr = await githubRequest<{
-    title?: string;
-    body?: string | null;
-    user?: { login: string };
-    state: string;
-    draft: boolean;
-    merged?: boolean;
-    merged_at?: string | null;
-    base: { ref?: string; sha: string; repo: { id: number } };
-    head: { ref?: string; sha: string };
-  }>({
-    url: `${options.api ?? defaultGithubApi}/repos/${options.repository}/pulls/${options.pullNumber}`,
-    token: options.token,
-    fetchImpl: options.fetchImpl,
-    errorLabel: 'Review snapshot lookup failed',
-  });
-  if (!(pr.state === 'open' || (pr.state === 'closed' && pr.merged === true))
-    || String(pr.base?.repo?.id) !== options.repositoryId) throw new Error('Pull request is not eligible for review');
-  const baseSha = pr.base.sha;
-  const headSha = pr.head?.sha;
+    title?: string; body?: string | null; user?: { login: string }; state: string; draft: boolean;
+    merged?: boolean; merged_at?: string | null; base: { ref?: string; sha: string; repo: { id: number } }; head: { ref?: string; sha: string };
+  }>({ url: `${options.api ?? defaultGithubApi}/repos/${options.repository}/pulls/${options.pullNumber}`, token: options.token, fetchImpl: options.fetchImpl, errorLabel: 'Review snapshot lookup failed' });
+  if (!(pr.state === 'open' || (pr.state === 'closed' && pr.merged === true)) || String(pr.base?.repo?.id) !== options.repositoryId) {
+    throw new Error('Pull request is not eligible for review');
+  }
+  const baseSha = pr.base.sha, headSha = pr.head?.sha;
   if (!shaPattern.test(baseSha) || !shaPattern.test(headSha)) throw new Error('Invalid review snapshot');
   if (options.source === 'automatic' && (baseSha !== options.baseSha || headSha !== options.headSha)) throw new Error('Automatic review snapshot is stale');
   return {
     repository: options.repository, pullNumber: options.pullNumber, baseSha, headSha,
-    metadata: { title: pr.title, body: pr.body ?? '', author: { login: pr.user?.login },
-      state: pr.state, merged: pr.merged === true, mergedAt: pr.merged_at ?? null,
-      baseRefName: pr.base.ref, baseRefOid: baseSha, headRefName: pr.head.ref, headRefOid: headSha },
+    metadata: { title: pr.title, body: pr.body ?? '', author: { login: pr.user?.login }, state: pr.state, merged: pr.merged === true, mergedAt: pr.merged_at ?? null, baseRefName: pr.base.ref, baseRefOid: baseSha, headRefName: pr.head.ref, headRefOid: headSha },
   } satisfies ReviewSnapshot;
 }
 
