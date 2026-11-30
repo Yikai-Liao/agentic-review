@@ -201,6 +201,8 @@ for (const attempt of ['1', '2']) for (const [unfinished, changed, newer] of [
   assert.equal(manifest.inherited_from_run, unfinished && !changed ? '10:1' : null);
   assert.deepEqual(manifest.pending_files, unfinished && !changed ? ['view.ts'] : ['auth.ts', 'view.ts']);
   const context = JSON.parse(await readFile(path.join(f.temporary, 'review-context/review-context.json'), 'utf8'));
+  if (newer) assert.deepEqual((await readFile(f.downloads, 'utf8')).trim().split('\n'),
+    ['review-completed-workspace-1-7-automatic-10-1']);
   assert.equal(context.request.source, 'automatic');
   assert.equal(context.default_plan.mode, 'full');
   assert.match(await readFile(f.outputs, 'utf8'), /^checkpoint_head=$/m);
