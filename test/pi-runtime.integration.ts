@@ -8,22 +8,37 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { pathToFileURL, fileURLToPath } from 'node:url';
-import { parse } from 'yaml';
+import { parse, parseAllDocuments } from 'yaml';
 
+const actionDirectory = process.env.PI_ACTION_DIRECTORY;
 const sdkDirectory = process.env.PI_SDK_DIRECTORY;
-if (!sdkDirectory) throw new Error('Set PI_SDK_DIRECTORY to the isolated @earendil-works/pi-coding-agent package directory');
+if (!actionDirectory || !sdkDirectory) {
+  throw new Error('Set PI_ACTION_DIRECTORY and PI_SDK_DIRECTORY to the pinned Action checkout and isolated @earendil-works/pi-coding-agent package directory');
+}
+const workflow = parse(await readFile(new URL('../.github/workflows/review-execution.yml', import.meta.url), 'utf8'));
+const agent = workflow.jobs.review.steps.find((step: any) => step.id === 'pi-review');
+const actionPackage = JSON.parse(await readFile(path.join(actionDirectory, 'package.json'), 'utf8'));
+assert.equal(agent.uses, `shaftoe/pi-coding-agent-action@v${actionPackage.version}`,
+  'The Action checkout under test must match the version pinned in review-execution.yml');
+const actionLockfile = parseAllDocuments(await readFile(path.join(actionDirectory, 'pnpm-lock.yaml'), 'utf8'))
+  .map(doc => doc.toJS())
+  .find(doc => doc?.importers?.['.']?.dependencies?.['@earendil-works/pi-coding-agent']);
+const lockedSdk = actionLockfile?.importers?.['.']?.dependencies?.['@earendil-works/pi-coding-agent']?.version;
+assert.equal(typeof lockedSdk, 'string', 'The Action lockfile must resolve @earendil-works/pi-coding-agent');
+const bundledSdkVersion = lockedSdk.split('(')[0];
+assert.match(bundledSdkVersion, /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/);
 const sdkPackage = JSON.parse(await readFile(path.join(sdkDirectory, 'package.json'), 'utf8'));
-assert.equal(sdkPackage.version, '1.3.0', 'The SDK under test must match the version bundled with Action v2.30.1');
+assert.equal(sdkPackage.version, bundledSdkVersion,
+  `The SDK under test must match @earendil-works/pi-coding-agent@${bundledSdkVersion} bundled with Action v${actionPackage.version}`);
 const { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } =
   await import(pathToFileURL(path.join(sdkDirectory, 'dist/index.js')).href);
-const workflow = parse(await readFile(new URL('../.github/workflows/review-execution.yml', import.meta.url), 'utf8'));
 const settings = JSON.parse(workflow.jobs.review.steps.find((step: any) => step.name === 'Configure Pi runtime').run
   .match(/settings\.json" <<'JSON'\n([\s\S]*?)\nJSON/)[1]);
 assert.deepEqual(SettingsManager.inMemory(settings).getRetrySettings(), {
   enabled: true, maxRetries: 3, baseDelayMs: 15000, maxAgentDelayMs: 60000,
 });
 const extension = fileURLToPath(new URL('../.github/pi-extensions/review-runtime.ts', import.meta.url));
-assert.ok(workflow.jobs.review.steps.find((step: any) => step.id === 'pi-review').with.extensions.includes('control/.github/pi-extensions/review-runtime.ts'));
+assert.ok(agent.with.extensions.includes('control/.github/pi-extensions/review-runtime.ts'));
 const tpm = 'Rate limit reached for gpt-test on tokens per min (TPM): Limit 1000000, Used 808641, Requested 269328.';
 
 function stream(response: ServerResponse, error?: string) {

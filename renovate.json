@@ -1,0 +1,54 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    ":semanticCommits",
+    ":semanticCommitTypeAll(chore)"
+  ],
+  "timezone": "Asia/Shanghai",
+  "schedule": ["* * * * 1"],
+  "prConcurrentLimit": 5,
+  "minimumReleaseAge": "7 days",
+  "vulnerabilityAlerts": {
+    "minimumReleaseAge": null
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Track PI_FOLD_VERSION in central review workflow",
+      "managerFilePatterns": ["/^\\.github/workflows/review-execution\\.yml$/"],
+      "matchStrings": ["PI_FOLD_VERSION:\\s*(?<currentValue>\\d+\\.\\d+\\.\\d+)"],
+      "depNameTemplate": "pi-fold",
+      "datasourceTemplate": "npm"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Preserve explicit released tags for GitHub Actions per .github/AGENTS.md",
+      "matchManagers": ["github-actions"],
+      "pinDigests": false,
+      "rangeStrategy": "replace"
+    },
+    {
+      "description": "Batch routine official actions/* minor and patch updates",
+      "matchManagers": ["github-actions"],
+      "matchPackageNames": ["/^actions//"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "GitHub Actions (official)"
+    },
+    {
+      "description": "Keep @types/node aligned with the Node 24 runtime used by central workflows",
+      "matchManagers": ["npm"],
+      "matchPackageNames": ["@types/node"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false
+    },
+    {
+      "description": "Batch routine devDependency minor and patch updates",
+      "matchManagers": ["npm"],
+      "matchDepTypes": ["devDependencies"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "devDependencies (minor & patch)"
+    }
+  ]
+}

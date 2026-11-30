@@ -26,14 +26,14 @@ jobs:
 
       - name: Mint secret rotation token
         id: secret-token
-        uses: actions/create-github-app-token@v3.2.0
+        uses: actions/create-github-app-token@v3.4.0
         with:
           client-id: ${{ vars.AGENTIC_REVIEW_LARK_ROTATOR_CLIENT_ID }}
           private-key: ${{ secrets.AGENTIC_REVIEW_LARK_ROTATOR_PRIVATE_KEY }}
           permission-environments: write
 
       - name: Set up Node.js
-        uses: actions/setup-node@v7.0.0
+        uses: actions/setup-node@v7.1.0
         with:
           node-version: 24
 
