@@ -6,7 +6,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { parse } from 'yaml';
 import reviewTools from '../.github/pi-extensions/review-tools.ts';
-import { buildFooter } from '../scripts/publish-review.ts';
+import { buildFooter } from '../scripts/review-render.ts';
 import { commentableRanges } from '../scripts/review-diff-lines.ts';
 
 import { buildReviewRequest, inventoryDigest } from '../scripts/review-coverage.ts';

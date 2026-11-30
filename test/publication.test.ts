@@ -4,7 +4,8 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { parse } from 'yaml';
 import { createPublication, finishPublication } from '../scripts/publication.ts';
-import { buildFooter, checkText, coverageNotice, latestAutomaticRun, publishReview } from '../scripts/publish-review.ts';
+import { latestAutomaticRun, publishReview } from '../scripts/publish-review.ts';
+import { buildFooter, checkText, coverageNotice } from '../scripts/review-render.ts';
 import type { ReviewResult } from '../scripts/review-result.ts';
 import { reviewCheckMessages } from '../scripts/review-language.ts';
 

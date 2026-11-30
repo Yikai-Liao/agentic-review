@@ -106,6 +106,7 @@ test('foundation modules stay low-level with no upward imports into domain or or
     'scripts/review-pricing.ts',
     'scripts/review-usage.ts',
     'scripts/publication.ts',
+    'scripts/review-render.ts',
     'scripts/review-diff-lines.ts',
     'scripts/write-review-input.ts',
     'scripts/load-review-prompt.ts',
@@ -118,6 +119,8 @@ test('foundation modules stay low-level with no upward imports into domain or or
       `Foundation module ${file} must depend only on foundation modules`,
     );
   }
+  const pureRendering = readFileSync(path.join(root, 'scripts/review-render.ts'), 'utf8');
+  assert.doesNotMatch(pureRendering, /from\s+['"]node:(?:fs|child_process|http|https)/, 'scripts/review-render.ts must stay pure without I/O imports');
 });
 
 test('production TypeScript module graph has no circular dependencies (static or dynamic)', () => {
