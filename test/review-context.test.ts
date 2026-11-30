@@ -144,10 +144,10 @@ if(args[0]==='run' && args[1]==='download') {
     exec(process.execPath, ['scripts/prepare-review-context.ts'], { env: { ...env, ...extra } }) };
 }
 
-for (const [unfinished, changed, newer] of [
+for (const attempt of ['1', '2']) for (const [unfinished, changed, newer] of [
   ['pending', false, false], [null, false, false], ['pending', true, false],
   ['pending', false, true], ['out_of_scope', false, false],
-] as const) test(`Automatic rerun restores its published unfinished snapshot: unfinished=${unfinished}, changed=${changed}, newer=${newer}`, async t => {
+] as const) test(`Automatic continuation attempt=${attempt}: unfinished=${unfinished}, changed=${changed}, newer=${newer}`, async t => {
   const f = await fixture(t, 'automatic');
   f.history.head = ''; // No successful audit checkpoint exists for this first PR.
   const file = path.join(f.previous, 'review-coverage.json');
@@ -183,7 +183,7 @@ for (const [unfinished, changed, newer] of [
     f.requestArtifacts.unshift({ ...f.artifact('review-completed-workspace-1-7-automatic-50-1'), created_at: '2026-11-04T00:00:00Z' });
   }
   if (changed) await f.advance();
-  await f.prepare({ GITHUB_RUN_ATTEMPT: '2', FIXTURE_DRAFT: draft, FIXTURE_OTHER: other });
+  await f.prepare({ GITHUB_RUN_ATTEMPT: attempt, FIXTURE_DRAFT: draft, FIXTURE_OTHER: other });
   const manifest = JSON.parse(await readFile(path.join(f.workspace, 'review-workspace/resume-manifest.json'), 'utf8'));
   assert.equal(manifest.inherited_from_run, unfinished && !changed ? '10:1' : null);
   assert.deepEqual(manifest.pending_files, unfinished && !changed ? ['view.ts'] : ['auth.ts', 'view.ts']);

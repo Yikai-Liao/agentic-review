@@ -39,8 +39,7 @@ async function downloadWorkspace(run: string, name: string, directory: string) {
 
 async function restoreRequestedWorkspace(repositoryId: string, pull: string, directory: string, snapshot: ReviewSnapshot) {
   const automatic = process.env.REVIEW_TRIGGER_SOURCE === 'automatic';
-  // Explicit reruns continue a published partial audit; ordinary automatic events keep checkpoint-based preparation.
-  if (process.env.REVIEW_TRIGGER_SOURCE !== 'pr_comment' && (!automatic || required('GITHUB_RUN_ATTEMPT') === '1')) return null;
+  if (process.env.REVIEW_TRIGGER_SOURCE !== 'pr_comment' && !automatic) return null;
   let partial = false;
   const previous = await findLatestReviewWorkspace({
     repositoryId, pullNumber: pull, controlRepository: required('GITHUB_REPOSITORY'), token: required('CONTROL_TOKEN'),

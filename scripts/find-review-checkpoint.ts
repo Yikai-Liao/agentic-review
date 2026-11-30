@@ -65,9 +65,10 @@ export async function findPublishedAutomaticReview({
   controlToken: string;
   api?: string;
 }) {
-  // Webhook dispatches are always first attempts; a manual rerun asks to reassess the same snapshot, such as after a partial audit.
+  // An explicit rerun requests a new assessment; fresh dispatches skip only a matching complete publication.
   if (source !== 'automatic' || runAttempt !== '1') return null;
 
+  const candidates: Array<{ checkId: number; run: NonNullable<ReturnType<typeof automaticReviewRun>>; complete: boolean }> = [];
   for (let page = 1; ; page++) {
     const query = new URLSearchParams({ check_name: checkName, filter: 'all', status: 'completed', per_page: '100', page: String(page) });
     const response = await fetchImpl(`${api}/repos/${repository}/commits/${headSha}/check-runs?${query}`, {
@@ -83,20 +84,25 @@ export async function findPublishedAutomaticReview({
         || check.status !== 'completed' || (check.conclusion !== 'success' && check.conclusion !== 'action_required')) continue;
       const run = automaticReviewRun(check.external_id, headSha, repositoryId, pullNumber, baseSha);
       if (!run) continue;
-
-      const attempt = await fetchImpl(`${api}/repos/${controlRepository}/actions/runs/${run.id}/attempts/${run.attempt}`, {
-        headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${controlToken}` },
-      });
-      if (!attempt.ok) throw new Error(`GitHub review run lookup failed: ${attempt.status}`);
-      const record: unknown = await attempt.json();
-      if (!isRecord(record) || typeof record.head_sha !== 'string' || !shaPattern.test(record.head_sha)) {
-        throw new Error('Invalid GitHub review run response');
-      }
-      // The audit conclusion already proves publication; the earlier run may still be finishing when the queue starts this one.
-      if (record.head_sha === controlSha) return run;
+      if (typeof check.id !== 'number' || !Number.isSafeInteger(check.id) || check.id < 1) throw new Error('Invalid GitHub audit check identity');
+      candidates.push({ checkId: check.id, run, complete: check.conclusion === 'success' });
     }
-    if (body.check_runs.length < 100) return null;
+    if (body.check_runs.length < 100) break;
   }
+  // Publication rejects superseded runs; Check creation order selects the latest delivered attempt, as in latestAutomaticRun.
+  for (const { run, complete } of candidates.sort((a, b) => b.checkId - a.checkId)) {
+    const attempt = await fetchImpl(`${api}/repos/${controlRepository}/actions/runs/${run.id}/attempts/${run.attempt}`, {
+      headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${controlToken}` },
+    });
+    if (!attempt.ok) throw new Error(`GitHub review run lookup failed: ${attempt.status}`);
+    const record: unknown = await attempt.json();
+    if (!isRecord(record) || typeof record.head_sha !== 'string' || !shaPattern.test(record.head_sha)) {
+      throw new Error('Invalid GitHub review run response');
+    }
+    // A partial publication still has work to continue, including when an older attempt completed the audit.
+    if (record.head_sha === controlSha) return complete ? run : null;
+  }
+  return null;
 }
 
 // runs limits successful records per suite; when several PRs share one head, the target PR's record may fall after the first 10.

@@ -588,8 +588,8 @@ export function coverageNotice(pending: string[], total: number, language: Revie
   if (!pending.length) return '';
   return [
     '> [!WARNING]',
-    reviewText(language, `> 本轮在时间预算内只完成了部分审查：已覆盖 ${total - pending.length}/${total} 个文件，下列 ${pending.length} 个文件尚未审查，本轮结论不涵盖它们。在 PR 评论区发起新的评论请求（thread 内回复不续审）会接着审查剩余文件，若期间有新提交，只有直接变化的文件需要重新审查；续审结论不会更新该提交的 \`Agentic Review / audit\` 检查，推送新提交或重新运行自动审查才会重新评定。`,
-      `> This review covered ${total - pending.length}/${total} files within the time budget. The ${pending.length} files below remain unreviewed and are outside these conclusions. A new PR comment request can continue the review; a reply inside a thread cannot. If new commits arrive, only directly changed files need to be reviewed again. A continued review does not update this commit's \`Agentic Review / audit\` Check; push a new commit or rerun the automatic review to reassess it.`),
+    reviewText(language, `> 本轮在时间预算内只完成了部分审查：已覆盖 ${total - pending.length}/${total} 个文件，下列 ${pending.length} 个文件尚未审查，本轮结论不涵盖它们。在 PR 评论区发起新的评论请求（thread 内回复不续审）会接着审查剩余文件，若期间有新提交，只有直接变化的文件需要重新审查；评论续审不会重新评定该提交的 \`Agentic Review / audit\` 门禁；需要继续自动审查时，请为同一快照发起新的 workflow_dispatch，重跑当前运行可能使已保存工作稿不可读取。`,
+      `> This review covered ${total - pending.length}/${total} files within the time budget. The ${pending.length} files below remain unreviewed and are outside these conclusions. A new PR comment request can continue the review; a reply inside a thread cannot. If new commits arrive, only directly changed files need to be reviewed again. A comment continuation does not update this commit's \`Agentic Review / audit\` Check. To continue the automatic audit, start a fresh workflow dispatch on the same snapshot; rerunning this run can make its saved artifacts inaccessible.`),
     '',
     `<details><summary>${reviewText(language, `未审查文件（${pending.length}）`, `Unreviewed files (${pending.length})`)}</summary>`,
     '',

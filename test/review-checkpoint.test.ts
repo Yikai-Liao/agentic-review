@@ -52,7 +52,7 @@ async function find(fetchImpl: typeof fetch) {
 
 const controlSha = 'e'.repeat(40);
 const publishedCheck = {
-  name: 'Agentic Review / audit', app: { slug: 'review-app' }, status: 'completed', conclusion: 'success',
+  id: 100, name: 'Agentic Review / audit', app: { slug: 'review-app' }, status: 'completed', conclusion: 'success',
   external_id: `1:7:${base}:${current}:automatic:99:2`,
 };
 const publishedAttempt = { head_sha: controlSha, status: 'completed', conclusion: 'success' };
@@ -66,7 +66,7 @@ function duplicateLookup(fetchImpl: typeof fetch, source = 'automatic', runAttem
 }
 
 for (const conclusion of ['success', 'action_required']) {
-  test(`skips the same snapshot after a published ${conclusion} audit`, async () => {
+  test(`only a completed published audit skips a new dispatch: ${conclusion}`, async () => {
     let calls = 0;
     const result = await duplicateLookup(async (input, init) => {
       const url = new URL(String(input));
@@ -81,10 +81,18 @@ for (const conclusion of ['success', 'action_required']) {
       assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer control-token');
       return Response.json(publishedAttempt);
     });
-    assert.deepEqual(result, { id: '99', attempt: '2', baseSha: base });
+    assert.deepEqual(result, conclusion === 'success' ? { id: '99', attempt: '2', baseSha: base } : null);
     assert.equal(calls, 2);
   });
 }
+
+for (const conclusion of ['success', 'action_required']) test(`latest published coverage controls duplicate admission: ${conclusion}`, async () => {
+  const newer = { ...publishedCheck, id: 101, conclusion, external_id: publishedCheck.external_id.replace(':99:2', ':100:1') };
+  const older = { ...publishedCheck, conclusion: conclusion === 'success' ? 'action_required' : 'success' };
+  const result = await duplicateLookup(async (input) => String(input).includes('/check-runs?')
+    ? Response.json({ check_runs: [older, newer] }) : Response.json(publishedAttempt));
+  assert.deepEqual(result, conclusion === 'success' ? { id: '100', attempt: '1', baseSha: base } : null);
+});
 
 for (const [name, overrides] of Object.entries({
   'base SHA': { external_id: publishedCheck.external_id.replace(base, reviewed) },
