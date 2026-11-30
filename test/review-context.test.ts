@@ -9,6 +9,7 @@ import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { loadReviewPrompt } from '../scripts/load-review-prompt.ts';
 import { buildReviewRequest, initialReviewCoverage } from '../scripts/review-request.ts';
+import { reviewInputContext } from '../scripts/write-review-input.ts';
 
 const exec = promisify(execFile);
 
@@ -198,6 +199,13 @@ for (const attempt of ['1', '2']) for (const [unfinished, changed, newer] of [
   if (changed) await f.advance();
   await f.prepare({ GITHUB_RUN_ATTEMPT: attempt, FIXTURE_DRAFT: draft, FIXTURE_OTHER: other });
   const manifest = JSON.parse(await readFile(path.join(f.workspace, 'review-workspace/resume-manifest.json'), 'utf8'));
+  const input = path.join(f.temporary, 'review-input.json');
+  const patches = JSON.parse(await readFile(input, 'utf8')).materials.filter((item: { kind: string }) => item.kind === 'changes');
+  assert.deepEqual(patches.map((item: { location: string; use: string }) => [item.location, item.use]),
+    [['auth.ts', unfinished && !changed ? 'reference' : 'changes'], ['view.ts', 'changes']]);
+  const startup = reviewInputContext(input, { contextWindow: 272000, maxTokens: 32000 }, {});
+  assert.ok(startup.includes(changed ? '+changed after the partial audit' : '+new change'));
+  assert.equal(startup.includes('+reviewed'), !(unfinished && !changed));
   assert.equal(manifest.inherited_from_run, unfinished && !changed ? '10:1' : null);
   assert.deepEqual(manifest.pending_files, unfinished && !changed ? ['view.ts'] : ['auth.ts', 'view.ts']);
   const context = JSON.parse(await readFile(path.join(f.temporary, 'review-context/review-context.json'), 'utf8'));

@@ -445,12 +445,11 @@ test('The footer shows the cost estimate and omits the Action version and review
       model: 'openai/gpt-test',
       thinkingLevel: 'high',
       durationSeconds: 175,
-      inputTokens: 700_000,
-      outputTokens: 15_300,
+      totalTokens: 1_015_300,
       cost: 0.00424,
     }),
     { links: '[运行记录](https://github.test/run) · [审查工作稿](https://github.test/artifact/1)',
-      details: 'openai/gpt-test（推理 high） · 用时 2 分 55 秒 · 715.3K token · 费用约 $0.0042' },
+      details: 'openai/gpt-test（推理 high） · 用时 2 分 55 秒 · 1.0M token · 费用约 $0.0042' },
   );
 });
 

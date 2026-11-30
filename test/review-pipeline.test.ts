@@ -169,6 +169,7 @@ test(`${source}: the CLI publishes by the trusted request and maintains review c
     assert.ok((writes[0] as { body: string }).body.includes(bodyFinding));
     assert.equal((writes[0] as { commit_id: string }).commit_id, head);
     assert.match((writes[0] as { body: string }).body, /费用约 \$0\.0032/);
+    assert.match((writes[0] as { body: string }).body, /43\.2K token/);
     // Usage details reach the Check only through step output; the PR body keeps one line of run info.
     assert.doesNotMatch((writes[0] as { body: string }).body, /首轮缓存命中/);
     const checkTextOutput = (await readFile(outputPath, 'utf8')).split(/^check_text<<(check_text_[\w-]+)\n/m);

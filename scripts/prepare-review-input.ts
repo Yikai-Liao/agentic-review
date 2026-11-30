@@ -109,13 +109,16 @@ export async function prepareReviewInput(snapshot: ReviewSnapshot, discussionSna
       comparisons.set(`${range.comparison_start}..${range.comparison_end}`, { title: 'Requested range', use: 'changes' });
     }
   }
+  const pending = new Set(manifest.pending_files);
   const gitArgs = ['-C', target, '--no-pager', '--literal-pathspecs', 'diff', '--no-ext-diff', '--no-textconv', '--no-renames'];
   for (const [range, comparison] of comparisons) {
     const files = (await run('git', [...gitArgs, '--name-only', '-z', range, '--'])).split('\0').filter(Boolean);
     for (const filename of files) {
       const patch = await run('git', [...gitArgs, '--unified=3', range, '--', filename]);
       const use = context.request.source === 'thread' && filename === thread?.path ? 'changes' : comparison.use;
-      section('changes', `${comparison.title} ${range}: ${filename}`, patch, use, filename);
+      // Recovered coverage owns default work; completed patches remain available for impact checks.
+      section('changes', `${comparison.title} ${range}: ${filename}`, patch,
+        use === 'changes' && !pending.has(filename) ? 'reference' : use, filename);
     }
   }
 

@@ -63,14 +63,16 @@ test('Preloaded text stays quoted material, and inner Markdown fences do not end
   assert.ok(countTokens(context) + countTokens(JSON.stringify(fixed)) <= model.contextWindow / 2);
 });
 
-test('Earlier references get only an index, and the budget adapts to window, output, and existing context', t => {
+test('Earlier references stay in the on-demand index, and the budget adapts to window, output, and existing context', t => {
   const { file, index } = fixture(t, [patch,
     { kind: 'discussion', title: 'Unchanged history', use: 'reference', content: 'HISTORICAL_RECORD: earlier confirmation text.' },
   ]);
   const context = reviewInputContext(file, { contextWindow: 4000, maxTokens: 2400 }, fixed);
   assert.ok(context.includes('SMALL_PATCH'));
   assert.ok(!context.includes('HISTORICAL_RECORD'));
-  assert.ok(context.includes('"title": "Unchanged history"'));
+  assert.ok(!context.includes('Unchanged history'));
+  assert.ok(readFileSync(file, 'utf8').includes('Unchanged history'));
+  assert.ok(context.includes(file));
   assert.equal(readFileSync(index.materials[1].path, 'utf8'), 'HISTORICAL_RECORD: earlier confirmation text.');
   assert.ok(countTokens(context) + countTokens(JSON.stringify(fixed)) + 2400 + 400 <= 4000);
   assert.throws(() => reviewInputContext(file, model, { system: 'huge fixed context '.repeat(6000) }), /startup context budget/);
