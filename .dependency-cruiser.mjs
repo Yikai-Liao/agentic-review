@@ -33,7 +33,7 @@ export default {
     { name: 'fast-mode-standalone', severity: 'error', from: { path: '^scripts/configure-review-fast-mode\\.ts$' }, to: { dependencyTypes: ['local'] } },
     { name: 'no-prod-to-test', severity: 'error', from: { path: '^(scripts|worker|\\.github/pi-extensions)/' }, to: { path: '^test/' } },
     { name: 'scripts-no-extensions-or-worker', severity: 'error', from: { path: '^scripts/' }, to: { path: '^(\\.github/pi-extensions|worker)/' } },
-    { name: 'pure-modules-no-io', severity: 'error', from: { path: pure }, to: { dependencyTypes: ['core'], path: '^(fs|child_process|http|https|net|tls)' } },
+    { name: 'pure-modules-no-io', severity: 'error', from: { path: pure }, to: { dependencyTypesNot: ['local'], pathNot: '^(url|path)$' } },
     { name: 'pure-modules-only-pure', severity: 'error', from: { path: pure }, to: { dependencyTypes: ['local'], pathNot: pure } },
     { name: 'foundation-only-foundation', severity: 'error', from: { path: foundation }, to: { path: '^scripts/', pathNot: foundation } },
     { name: 'domain-no-orchestration', severity: 'error', from: { path: domain }, to: { path: orchestration } },

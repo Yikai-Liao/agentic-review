@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { test } from 'node:test';
-import { runInNewContext } from 'node:vm';
+import { data, Evaluator, Lexer, Parser } from '@actions/expressions';
 import { cruise, type IConfiguration } from 'dependency-cruiser';
 import ts from 'typescript';
 import { parse } from 'yaml';
@@ -46,36 +46,32 @@ function findProcessEnvMutations(filename: string, text: string): string[] {
   return violations;
 }
 
-const forbiddenGlobalIo = new Set(['fetch', 'WebSocket', 'XMLHttpRequest', 'EventSource', 'require']);
-const globalHosts = new Set(['globalThis', 'global']);
+const forbiddenPureGlobals = new Set([
+  'fetch', 'WebSocket', 'XMLHttpRequest', 'EventSource', 'require', 'console',
+  'globalThis', 'global', 'window', 'self', 'setTimeout', 'setInterval', 'setImmediate', 'queueMicrotask', 'eval', 'Function',
+]);
+const protocolProcessMembers = new Set(['env', 'argv']);
 
 function findPureGlobalIo(filename: string, text: string): string[] {
   const source = ts.createSourceFile(filename, text, ts.ScriptTarget.ES2022, true);
   const violations: string[] = [];
-  const staticKey = (expr: ts.Expression) =>
-    ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr) ? expr.text : null;
+  const allowProtocolProcess = filename === 'scripts/review-protocol.ts';
 
   const visit = (node: ts.Node) => {
-    if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression)) {
-      if (globalHosts.has(node.expression.text) && forbiddenGlobalIo.has(node.name.text)) {
-        violations.push(`${node.expression.text}.${node.name.text}`);
-      } else if (node.expression.text === 'process' && node.name.text === 'getBuiltinModule') {
-        violations.push('process.getBuiltinModule');
-      }
-    } else if (ts.isElementAccessExpression(node) && ts.isIdentifier(node.expression)) {
-      const key = staticKey(node.argumentExpression);
-      if (key && ((globalHosts.has(node.expression.text) && forbiddenGlobalIo.has(key))
-        || (node.expression.text === 'process' && key === 'getBuiltinModule'))) {
-        violations.push(`${node.expression.text}[${JSON.stringify(key)}]`);
-      }
-    } else if (ts.isIdentifier(node) && forbiddenGlobalIo.has(node.text)) {
+    if (ts.isIdentifier(node)) {
       const parent = node.parent;
       const isNonValueName = (ts.isPropertyAccessExpression(parent) && parent.name === node)
         || (ts.isPropertyAssignment(parent) && parent.name === node)
         || (ts.isPropertySignature(parent) && parent.name === node)
         || (ts.isMethodSignature(parent) && parent.name === node)
         || (ts.isMethodDeclaration(parent) && parent.name === node);
-      if (!isNonValueName) violations.push(`global ${node.text}`);
+      if (!isNonValueName && forbiddenPureGlobals.has(node.text)) {
+        violations.push(`global ${node.text}`);
+      } else if (!isNonValueName && node.text === 'process') {
+        const isAllowedProtocolRead = allowProtocolProcess
+          && ts.isPropertyAccessExpression(parent) && parent.expression === node && protocolProcessMembers.has(parent.name.text);
+        if (!isAllowedProtocolRead) violations.push('global process');
+      }
     } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
       violations.push('dynamic import()');
     }
@@ -173,15 +169,17 @@ test('dependency-cruiser rules reject cycles, unclassified scripts, layer invers
   writeFileSync(path.join(dir, 'scripts/review-render.ts'), 'import { save } from "./write-review-input.ts";\nexport const render = () => save();\n');
   assert.ok((await runCruise()).includes('pure-modules-only-pure'));
 
-  // All pure modules must also avoid unimported global I/O such as fetch, WebSocket, or process.getBuiltinModule.
+  // All pure modules must also avoid unimported global I/O such as fetch, console, globalThis, or process I/O.
   const purePattern = new RegExp(String(depcruiseConfig.forbidden!.find(r => r.name === 'pure-modules-no-io')!.from.path));
   for (const file of listTs(root, 'scripts').filter(f => purePattern.test(f))) {
     assert.deepEqual(findPureGlobalIo(file, readFileSync(path.join(root, file), 'utf8')), [], `${file} must not use global I/O`);
   }
-  assert.ok(findPureGlobalIo('review-render.ts', 'export function buildFooter(url: string) { void fetch(url); return url; }').length > 0);
-  assert.ok(findPureGlobalIo('review-render.ts', 'export const probe = (url: string) => globalThis.fetch(url);').length > 0);
-  assert.ok(findPureGlobalIo('review-render.ts', 'export const mod = () => process.getBuiltinModule("node:fs");').length > 0);
-  assert.deepEqual(findPureGlobalIo('review-render.ts', 'export const buildFooter = (url: string) => `[Workspace](${url})`;'), []);
+  assert.ok(findPureGlobalIo('scripts/review-render.ts', 'export function buildFooter(url: string) { void fetch(url); return url; }').length > 0);
+  assert.ok(findPureGlobalIo('scripts/review-render.ts', 'export function buildFooter(url: string) { console.debug("Rendering review footer"); return url; }').length > 0);
+  assert.ok(findPureGlobalIo('scripts/review-render.ts', 'export const probe = (url: string) => globalThis.fetch(url);').length > 0);
+  assert.ok(findPureGlobalIo('scripts/review-render.ts', 'export const log = (s: string) => process.stdout.write(s);').length > 0);
+  assert.ok(findPureGlobalIo('scripts/review-render.ts', 'export const mod = () => process.getBuiltinModule("node:fs");').length > 0);
+  assert.deepEqual(findPureGlobalIo('scripts/review-render.ts', 'export const buildFooter = (url: string) => `[Workspace](${url})`;'), []);
 });
 
 test('workflow Check creation and workspace artifact names share review-protocol.ts with recovery readers', async (t) => {
@@ -193,9 +191,14 @@ test('workflow Check creation and workspace artifact names share review-protocol
   t.after(() => rmSync(workspace, { recursive: true, force: true }));
   symlinkSync(root, path.join(workspace, 'control'), 'dir');
 
-  const evalWorkflowExpr = (template: string, context: Record<string, unknown>) =>
-    template.replace(/\$\{\{\s*(.+?)\s*\}\}/g, (_, expr: string) =>
-      String(runInNewContext(expr.replace(/steps\.([\w-]+)\./g, 'steps["$1"].'), context)));
+  const evalActionsExpr = (template: string, contextObj: Record<string, unknown>) => {
+    const context = JSON.parse(JSON.stringify(contextObj), data.reviver);
+    const contexts = Object.keys(contextObj);
+    return template.replace(/\$\{\{([\s\S]*?)\}\}/g, (_, expression: string) => {
+      const parsed = new Parser(new Lexer(expression).lex().tokens, contexts, []).parse();
+      return new Evaluator(parsed, context).evaluate().coerceString();
+    });
+  };
 
   const base = 'a'.repeat(40), head = 'b'.repeat(40);
   const workflowContext = {
@@ -203,8 +206,9 @@ test('workflow Check creation and workspace artifact names share review-protocol
     steps: { snapshot: { outputs: { base_sha: base, head_sha: head } } },
     github: { run_id: '99', run_attempt: '2' },
   };
+  assert.throws(() => evalActionsExpr('${{ steps.snapshot.outputs["head_sha"] }}', workflowContext));
   const stepEnv = Object.fromEntries(
-    Object.entries(reviewCheck.env ?? {}).map(([k, v]) => [k, evalWorkflowExpr(v, workflowContext)]),
+    Object.entries(reviewCheck.env ?? {}).map(([k, v]) => [k, evalActionsExpr(v, workflowContext)]),
   );
   const outputs: Record<string, string> = {};
   let createdCheck: Record<string, unknown> | undefined;
@@ -227,7 +231,7 @@ test('workflow Check creation and workspace artifact names share review-protocol
     { id: '99', attempt: '2', baseSha: base },
   );
   for (const [outcome, published] of [['success', true], ['failure', false]] as const) {
-    const name = evalWorkflowExpr(archive.with!.name, {
+    const name = evalActionsExpr(archive.with!.name, {
       steps: { 'publish-review': { outcome }, 'review-check': { outputs } },
     });
     assert.equal(name, workspaceArtifactName({ published, repositoryId: '1', pullNumber: '7', source: 'automatic', runId: '99', runAttempt: '2' }));
