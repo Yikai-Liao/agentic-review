@@ -21,23 +21,27 @@ const listTs = (baseDir: string, dir: string) =>
 function findProcessEnvMutations(filename: string, text: string): string[] {
   const source = ts.createSourceFile(filename, text, ts.ScriptTarget.ES2022, true);
   const violations: string[] = [];
+  const isProcess = (expr: ts.Expression) => ts.isIdentifier(expr) && expr.text === 'process';
   const isProcessEnv = (expr: ts.Expression) =>
-    ts.isPropertyAccessExpression(expr) && ts.isIdentifier(expr.expression) && expr.expression.text === 'process' && expr.name.text === 'env';
-  const isProcessEnvMember = (expr: ts.Expression) =>
-    (ts.isPropertyAccessExpression(expr) || ts.isElementAccessExpression(expr)) && isProcessEnv(expr.expression);
+    (ts.isPropertyAccessExpression(expr) && isProcess(expr.expression) && expr.name.text === 'env')
+    || (ts.isElementAccessExpression(expr) && isProcess(expr.expression)
+      && (ts.isStringLiteral(expr.argumentExpression) || ts.isNoSubstitutionTemplateLiteral(expr.argumentExpression))
+      && expr.argumentExpression.text === 'env');
+  const isProcessEnvTarget = (expr: ts.Expression) =>
+    isProcessEnv(expr) || ((ts.isPropertyAccessExpression(expr) || ts.isElementAccessExpression(expr)) && isProcessEnv(expr.expression));
 
   const visit = (node: ts.Node) => {
     if (ts.isBinaryExpression(node)
       && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && node.operatorToken.kind <= ts.SyntaxKind.LastAssignment
-      && isProcessEnvMember(node.left)) {
+      && isProcessEnvTarget(node.left)) {
       violations.push(`assignment to process.env (${ts.tokenToString(node.operatorToken.kind)})`);
-    } else if (ts.isDeleteExpression(node) && isProcessEnvMember(node.expression)) {
+    } else if (ts.isDeleteExpression(node) && isProcessEnvTarget(node.expression)) {
       violations.push('delete on process.env');
     } else if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && ts.isIdentifier(node.expression.expression)) {
       const target = `${node.expression.expression.text}.${node.expression.name.text}`;
       if (['Object.assign', 'Object.defineProperty', 'Object.defineProperties', 'Reflect.set', 'Reflect.deleteProperty'].includes(target)
-        && node.arguments.length > 0 && isProcessEnv(node.arguments[0])) {
-        violations.push(`${target}(process.env, ...)`);
+        && node.arguments.length > 0 && (isProcessEnv(node.arguments[0]) || isProcess(node.arguments[0]))) {
+        violations.push(`${target}(process[.env], ...)`);
       }
     }
     ts.forEachChild(node, visit);
@@ -120,7 +124,8 @@ test('CLI entrypoints, protocol constants, and process.env handling stay canonic
   writeFileSync(path.join(dir, 'scripts/cli/tool.ts'), 'import { pathToFileURL } from "node:url";\nif (import.meta.url === pathToFileURL(process.argv[1]).href) main();\n');
   assert.deepEqual(findCanonicalViolations(dir, ['scripts']), []);
 
-  // Verify the process.env guard catches compound/default assignments and deletions while allowing reads and child env clones.
+  // Verify the process.env guard catches replacements, compound/default assignments, and deletions while allowing reads and child env clones.
+  assert.ok(findProcessEnvMutations('fixture.ts', "process.env = { ...process.env, REVIEW_CHECKPOINT_HEAD: 'abc' };").length > 0);
   assert.ok(findProcessEnvMutations('fixture.ts', "process.env.REVIEW_CHECKPOINT_HEAD ??= 'abc';").length > 0);
   assert.ok(findProcessEnvMutations('fixture.ts', 'delete process.env.GH_TOKEN;').length > 0);
   assert.ok(findProcessEnvMutations('fixture.ts', "Object.assign(process.env, { FOO: '1' });").length > 0);
@@ -201,43 +206,58 @@ test('workflow Check creation and workspace artifact names share review-protocol
   };
 
   const base = 'a'.repeat(40), head = 'b'.repeat(40);
-  const workflowContext = {
-    inputs: { repository: 'owner/repo', repository_id: '1', pull_number: '7', trigger_source: 'automatic' },
-    steps: { snapshot: { outputs: { base_sha: base, head_sha: head } } },
-    github: { run_id: '99', run_attempt: '2' },
-  };
-  assert.throws(() => evalActionsExpr('${{ steps.snapshot.outputs["head_sha"] }}', workflowContext));
-  const stepEnv = Object.fromEntries(
-    Object.entries(reviewCheck.env ?? {}).map(([k, v]) => [k, evalActionsExpr(v, workflowContext)]),
-  );
-  const outputs: Record<string, string> = {};
-  let createdCheck: Record<string, unknown> | undefined;
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-  await new AsyncFunction('process', 'core', 'github', reviewCheck.with!.script)(
-    {
-      env: {
-        GITHUB_WORKSPACE: workspace, GITHUB_SERVER_URL: 'https://github.com', GITHUB_REPOSITORY: 'control/review',
-        GITHUB_RUN_ID: '99', REVIEW_LANGUAGE: 'en', ...stepEnv,
+  const runCheck = async (source: 'automatic' | 'pr_comment' | 'thread') => {
+    const workflowContext = {
+      inputs: { repository: 'owner/repo', repository_id: '1', pull_number: '7', trigger_source: source },
+      steps: { snapshot: { outputs: { base_sha: base, head_sha: head } } },
+      github: { run_id: '99', run_attempt: '2' },
+    };
+    const stepEnv = Object.fromEntries(
+      Object.entries(reviewCheck.env ?? {}).map(([k, v]) => [k, evalActionsExpr(v, workflowContext)]),
+    );
+    const outputs: Record<string, string> = {};
+    let createdCheck: Record<string, unknown> | undefined;
+    await new AsyncFunction('process', 'core', 'github', reviewCheck.with!.script)(
+      {
+        env: {
+          GITHUB_WORKSPACE: workspace, GITHUB_SERVER_URL: 'https://github.com', GITHUB_REPOSITORY: 'control/review',
+          GITHUB_RUN_ID: '99', REVIEW_LANGUAGE: 'en', ...stepEnv,
+        },
       },
-    },
-    { setOutput: (name: string, value: string) => { outputs[name] = value; } },
-    { rest: { checks: { create: async (payload: Record<string, unknown>) => { createdCheck = payload; return { data: { id: 42 } }; } } } },
-  );
+      { setOutput: (name: string, value: string) => { outputs[name] = value; } },
+      { rest: { checks: { create: async (payload: Record<string, unknown>) => { createdCheck = payload; return { data: { id: 42 } }; } } } },
+    );
+    return { createdCheck, outputs, workflowContext };
+  };
 
-  assert.equal(createdCheck?.name, auditCheckName);
-  assert.equal(createdCheck?.head_sha, head);
+  const automatic = await runCheck('automatic');
+  assert.throws(() => evalActionsExpr('${{ steps.snapshot.outputs["head_sha"] }}', automatic.workflowContext));
+  assert.equal(automatic.createdCheck?.name, auditCheckName);
+  assert.equal(automatic.createdCheck?.head_sha, head);
   assert.deepEqual(
-    matchAutomaticCheckRun(createdCheck?.external_id, { repositoryId: '1', pullNumber: '7', headSha: head, baseSha: base }),
+    matchAutomaticCheckRun(automatic.createdCheck?.external_id, { repositoryId: '1', pullNumber: '7', headSha: head, baseSha: base }),
     { id: '99', attempt: '2', baseSha: base },
   );
-  for (const [outcome, published] of [['success', true], ['failure', false]] as const) {
-    const name = evalActionsExpr(archive.with!.name, {
-      steps: { 'publish-review': { outcome }, 'review-check': { outputs } },
-    });
-    assert.equal(name, workspaceArtifactName({ published, repositoryId: '1', pullNumber: '7', source: 'automatic', runId: '99', runAttempt: '2' }));
-    assert.deepEqual(parsePrWorkspaceArtifactName(name, '1', '7'), { published, source: 'automatic', runId: '99', runAttempt: '2' });
+  for (const source of ['automatic', 'pr_comment', 'thread'] as const) {
+    const run = source === 'automatic' ? automatic : await runCheck(source);
+    if (source !== 'automatic') {
+      assert.equal(run.createdCheck?.name, 'Agentic Review / requested');
+      assert.equal(run.createdCheck?.head_sha, head);
+      assert.equal(run.createdCheck?.external_id, `1:7:${base}:${head}:${source}:99:2`);
+      assert.equal(matchAutomaticCheckRun(run.createdCheck?.external_id, { repositoryId: '1', pullNumber: '7', headSha: head, baseSha: base }), null);
+    }
+    for (const [outcome, published] of [['success', true], ['failure', false]] as const) {
+      const name = evalActionsExpr(archive.with!.name, {
+        steps: { 'publish-review': { outcome }, 'review-check': { outputs: run.outputs } },
+      });
+      assert.equal(name, workspaceArtifactName({ published, repositoryId: '1', pullNumber: '7', source, runId: '99', runAttempt: '2' }));
+      assert.deepEqual(
+        parsePrWorkspaceArtifactName(name, '1', '7'),
+        source === 'thread' ? null : { published, source, runId: '99', runAttempt: '2' },
+      );
+    }
   }
-  assert.equal(parsePrWorkspaceArtifactName('review-workspace-1-7-thread-99-1', '1', '7'), null);
   assert.equal(parsePrWorkspaceArtifactName('review-draft-workspace-1-7-automatic-99-1', '1', '7'), null);
 });
 
