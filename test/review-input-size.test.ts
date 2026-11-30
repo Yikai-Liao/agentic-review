@@ -5,7 +5,7 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { parse } from 'yaml';
 import inputExtension from '../.github/pi-extensions/review-input.ts';
-import { countTokens, reviewInputContext, STARTUP_TOKEN_LIMIT, writeReviewInput, type ReviewInputIndex, type ReviewMaterial } from '../scripts/write-review-input.ts';
+import { countTokens, reviewInputContext, writeReviewInput, type ReviewInputIndex, type ReviewMaterial } from '../scripts/write-review-input.ts';
 
 function fixture(t: TestContext, materials: ReviewMaterial[]) {
   const directory = mkdtempSync(path.join(tmpdir(), 'review-input-context-'));
@@ -95,7 +95,7 @@ test('A large window still caps startup material at the fixed token limit', t =>
   const context = reviewInputContext(file, { contextWindow: 272000, maxTokens: 25000 }, fixed);
   assert.ok(context.includes('PATCH_0'));
   assert.ok(!context.includes('PATCH_39 '));
-  assert.ok(countTokens(context) + countTokens(JSON.stringify(fixed)) <= STARTUP_TOKEN_LIMIT);
+  assert.ok(countTokens(context) + countTokens(JSON.stringify(fixed)) <= 64_000);
 });
 
 test('The runtime loads trusted rules into the first user message and aborts when initial input is unavailable', t => {
