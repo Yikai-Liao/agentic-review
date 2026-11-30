@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { main as attributeSources } from './attribute-review-sources.ts';
-import { main as findCheckpoint } from './find-review-checkpoint.ts';
+import { findAutomaticReviewAttempts, main as findCheckpoint } from './find-review-checkpoint.ts';
 import { findLatestReviewWorkspace } from './find-review-request.ts';
 import { main as prepareAssociations } from './list-review-associations.ts';
 import { prepareReviewInput } from './prepare-review-input.ts';
@@ -40,12 +40,18 @@ async function downloadWorkspace(run: string, name: string, directory: string) {
 async function restoreRequestedWorkspace(repositoryId: string, pull: string, directory: string, snapshot: ReviewSnapshot) {
   const automatic = process.env.REVIEW_TRIGGER_SOURCE === 'automatic';
   if (process.env.REVIEW_TRIGGER_SOURCE !== 'pr_comment' && !automatic) return null;
+  const attempts = automatic ? await findAutomaticReviewAttempts({
+    repository: snapshot.repository, repositoryId, pullNumber: pull, baseSha: snapshot.baseSha, headSha: snapshot.headSha,
+    appSlug: required('REVIEW_APP_SLUG'), token: required('GH_TOKEN'), api: process.env.GITHUB_API_URL,
+  }) : [];
+  const matching = new Set(attempts.map(({ run }) => `${run.id}:${run.attempt}`));
   let partial = false;
   const previous = await findLatestReviewWorkspace({
     repositoryId, pullNumber: pull, controlRepository: required('GITHUB_REPOSITORY'), token: required('CONTROL_TOKEN'),
     currentRun: `${required('GITHUB_RUN_ID')}:${required('GITHUB_RUN_ATTEMPT')}`, api: process.env.GITHUB_API_URL,
     accept: async workspace => {
-      if (automatic && (!workspace.published || workspace.source !== 'automatic')) return false;
+      if (automatic && (!workspace.published || workspace.source !== 'automatic'
+        || !matching.has(`${workspace.runId}:${workspace.runAttempt}`))) return false;
       const prefix = workspace.published ? 'review-completed-workspace' : 'review-workspace';
       await downloadWorkspace(workspace.runId, `${prefix}-${repositoryId}-${pull}-${workspace.source}-${workspace.runId}-${workspace.runAttempt}`, directory);
       if (!automatic) return true;

@@ -53,44 +53,53 @@ function automaticReviewRun(externalId: unknown, sha: string, repositoryId: stri
   return null;
 }
 
-export async function findPublishedAutomaticReview({
-  source, runAttempt, repository, repositoryId, pullNumber, baseSha, headSha, appSlug, token,
-  controlRepository, controlSha, controlToken, api = 'https://api.github.com', fetchImpl = fetch,
-}: Omit<FindOptions, 'commits' | 'graphql'> & {
-  source: string;
-  runAttempt: string;
-  headSha: string;
-  controlRepository: string;
-  controlSha: string;
-  controlToken: string;
-  api?: string;
-}) {
-  // An explicit rerun requests a new assessment; fresh dispatches skip only a matching complete publication.
-  if (source !== 'automatic' || runAttempt !== '1') return null;
+type AutomaticReviewOptions = Omit<FindOptions, 'commits' | 'graphql'> & { headSha: string; api?: string };
 
-  const candidates: Array<{ checkId: number; run: NonNullable<ReturnType<typeof automaticReviewRun>>; complete: boolean }> = [];
+// Check identity owns target-snapshot matching for admission and artifact recovery alike.
+export async function findAutomaticReviewAttempts({
+  repository, repositoryId, pullNumber, baseSha, headSha, appSlug, token,
+  api = 'https://api.github.com', fetchImpl = fetch,
+}: AutomaticReviewOptions) {
+  const candidates: Array<{ checkId: number; run: NonNullable<ReturnType<typeof automaticReviewRun>>; published: boolean; complete: boolean }> = [];
   for (let page = 1; ; page++) {
-    const query = new URLSearchParams({ check_name: checkName, filter: 'all', status: 'completed', per_page: '100', page: String(page) });
+    const query = new URLSearchParams({ check_name: checkName, filter: 'all', per_page: '100', page: String(page) });
     const response = await fetchImpl(`${api}/repos/${repository}/commits/${headSha}/check-runs?${query}`, {
       headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}` },
     });
     if (!response.ok) throw new Error(`GitHub audit check lookup failed: ${response.status}`);
     const body: unknown = await response.json();
     if (!isRecord(body) || !Array.isArray(body.check_runs)) throw new Error('Invalid GitHub audit check response');
-
     for (const check of body.check_runs) {
       if (!isRecord(check)) throw new Error('Invalid GitHub audit check response');
-      if (check.name !== checkName || !isRecord(check.app) || check.app.slug !== appSlug
-        || check.status !== 'completed' || (check.conclusion !== 'success' && check.conclusion !== 'action_required')) continue;
+      if (check.name !== checkName || !isRecord(check.app) || check.app.slug !== appSlug) continue;
       const run = automaticReviewRun(check.external_id, headSha, repositoryId, pullNumber, baseSha);
       if (!run) continue;
       if (typeof check.id !== 'number' || !Number.isSafeInteger(check.id) || check.id < 1) throw new Error('Invalid GitHub audit check identity');
-      candidates.push({ checkId: check.id, run, complete: check.conclusion === 'success' });
+      const complete = check.status === 'completed' && check.conclusion === 'success';
+      candidates.push({ checkId: check.id, run, complete,
+        published: complete || check.status === 'completed' && check.conclusion === 'action_required' });
     }
     if (body.check_runs.length < 100) break;
   }
   // Publication rejects superseded runs; Check creation order selects the latest delivered attempt, as in latestAutomaticRun.
-  for (const { run, complete } of candidates.sort((a, b) => b.checkId - a.checkId)) {
+  return candidates.sort((a, b) => b.checkId - a.checkId);
+}
+
+export async function findPublishedAutomaticReview({
+  source, runAttempt, repository, repositoryId, pullNumber, baseSha, headSha, appSlug, token,
+  controlRepository, controlSha, controlToken, api = 'https://api.github.com', fetchImpl = fetch,
+}: AutomaticReviewOptions & {
+  source: string;
+  runAttempt: string;
+  controlRepository: string;
+  controlSha: string;
+  controlToken: string;
+}) {
+  // An explicit rerun requests a new assessment; fresh dispatches skip only a matching complete publication.
+  if (source !== 'automatic' || runAttempt !== '1') return null;
+  const candidates = await findAutomaticReviewAttempts({ repository, repositoryId, pullNumber, baseSha, headSha, appSlug, token, api, fetchImpl });
+  if (!candidates.some(candidate => candidate.complete)) return null;
+  for (const { run, complete, published } of candidates) {
     const attempt = await fetchImpl(`${api}/repos/${controlRepository}/actions/runs/${run.id}/attempts/${run.attempt}`, {
       headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${controlToken}` },
     });
@@ -99,8 +108,11 @@ export async function findPublishedAutomaticReview({
     if (!isRecord(record) || typeof record.head_sha !== 'string' || !shaPattern.test(record.head_sha)) {
       throw new Error('Invalid GitHub review run response');
     }
-    // A partial publication still has work to continue, including when an older attempt completed the audit.
-    if (record.head_sha === controlSha) return complete ? run : null;
+    if (record.head_sha !== controlSha) continue;
+    if (published) return complete ? run : null;
+    // Publication and archiving precede Check completion; a failed Check update must not hide saved work.
+    if (await findReviewWorkspaceArtifact({ repository: controlRepository, repositoryId, pullNumber, source: 'automatic',
+      runId: run.id, runAttempt: run.attempt, token: controlToken, api, fetchImpl })) return null;
   }
   return null;
 }

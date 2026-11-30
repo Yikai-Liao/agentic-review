@@ -82,16 +82,28 @@ for (const conclusion of ['success', 'action_required']) {
       return Response.json(publishedAttempt);
     });
     assert.deepEqual(result, conclusion === 'success' ? { id: '99', attempt: '2', baseSha: base } : null);
-    assert.equal(calls, 2);
   });
 }
 
 for (const conclusion of ['success', 'action_required']) test(`latest published coverage controls duplicate admission: ${conclusion}`, async () => {
-  const newer = { ...publishedCheck, id: 101, conclusion, external_id: publishedCheck.external_id.replace(':99:2', ':100:1') };
+  const newer = { ...publishedCheck, id: 101, conclusion, external_id: publishedCheck.external_id.replace(':99:2', ':98:1') };
   const older = { ...publishedCheck, conclusion: conclusion === 'success' ? 'action_required' : 'success' };
   const result = await duplicateLookup(async (input) => String(input).includes('/check-runs?')
     ? Response.json({ check_runs: [older, newer] }) : Response.json(publishedAttempt));
-  assert.deepEqual(result, conclusion === 'success' ? { id: '100', attempt: '1', baseSha: base } : null);
+  assert.deepEqual(result, conclusion === 'success' ? { id: '98', attempt: '1', baseSha: base } : null);
+});
+
+for (const saved of [false, true]) test(`a newer unfinished Check cannot hide published progress: saved=${saved}`, async () => {
+  const newer = { ...publishedCheck, id: 101, status: 'in_progress', conclusion: null,
+    external_id: publishedCheck.external_id.replace(':99:2', ':98:1') };
+  const result = await duplicateLookup(async (input) => {
+    const url = String(input);
+    if (url.includes('/check-runs?')) return Response.json({ check_runs: [publishedCheck, newer] });
+    if (url.includes('/artifacts?')) return Response.json({ artifacts: saved ? [{ id: 12,
+      name: 'review-completed-workspace-1-7-automatic-98-1', expired: false }] : [] });
+    return Response.json(publishedAttempt);
+  });
+  assert.deepEqual(result, saved ? null : { id: '99', attempt: '2', baseSha: base });
 });
 
 for (const [name, overrides] of Object.entries({
@@ -132,7 +144,7 @@ test('finds an older matching audit after a different control SHA and across che
     const url = new URL(String(input));
     if (url.pathname.endsWith('/check-runs')) {
       return Response.json({ check_runs: url.searchParams.get('page') === '1'
-        ? [newerCheck, ...Array(99).fill({ ...publishedCheck, conclusion: 'cancelled' })]
+        ? [newerCheck, ...Array(99).fill({ ...publishedCheck, app: { slug: 'another-app' } })]
         : [publishedCheck] });
     }
     return Response.json(url.pathname.endsWith('/100/attempts/1') ? { ...publishedAttempt, head_sha: reviewed } : publishedAttempt);
