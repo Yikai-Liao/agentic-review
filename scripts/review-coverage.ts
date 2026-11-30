@@ -191,7 +191,7 @@ export function prepareDefaultReviewPlan(
   };
 }
 
-export function validateReviewRanges(ranges: ReviewRange[]): void {
+function validateReviewRanges(ranges: ReviewRange[]): void {
   if (!Array.isArray(ranges) || !ranges.length) throw new Error('Invalid review ranges');
   for (const item of ranges) {
     if (!item || !Array.isArray(item.targets) || !item.targets.length
@@ -214,7 +214,7 @@ export function validateReviewScope(scope: ReviewScope, request: ReviewRequest):
   if (typeof scope.explicit_text !== 'string') throw new Error('Invalid explicit review scope');
 }
 
-export function validateReviewScopeDecisionFields(decision: unknown): asserts decision is ReviewScopeDecision {
+function validateReviewScopeDecisionFields(decision: unknown): asserts decision is ReviewScopeDecision {
   if (!isRecord(decision) || Object.keys(decision).sort().join(',') !== 'explicit_text,mode,ranges,rationale') {
     throw new Error('Invalid review scope decision fields');
   }

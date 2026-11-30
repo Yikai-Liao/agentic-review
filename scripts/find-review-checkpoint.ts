@@ -158,7 +158,7 @@ fragment Checkpoint on Commit {
 }
 
 // Without baseSha the comparison base is unrestricted: a source PR's base differs from the current PR, so only a completed automatic review on its head is required.
-export function reviewedRunId(
+function reviewedRunId(
   commit: RecordValue,
   sha: string,
   repositoryId: string,

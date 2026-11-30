@@ -5,7 +5,7 @@ import { isRecord } from './review-protocol.ts';
 // and implements 100-item page iteration.
 
 export const defaultGithubApi = 'https://api.github.com';
-export const defaultGithubGraphql = 'https://api.github.com/graphql';
+const defaultGithubGraphql = 'https://api.github.com/graphql';
 
 export function githubHeaders(token: string, extra?: Record<string, string>): Record<string, string> {
   return {

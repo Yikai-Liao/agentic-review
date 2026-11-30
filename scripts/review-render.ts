@@ -57,7 +57,7 @@ export type RenderedThread = {
 export const publicationTagPrefix = '<!-- agentic-review-publication:';
 export const statusMarker = '<!-- agentic-review:status -->';
 export const automaticSummaryMarker = '<!-- agentic-review:automatic-summary -->';
-export const supersededMarker = '<!-- agentic-review:superseded -->';
+const supersededMarker = '<!-- agentic-review:superseded -->';
 
 export const shortSha = (sha: string) => `\`${sha.slice(0, 7)}\``;
 export const runLinkText = (runUrl: string, language: ReviewLanguage) => `[${reviewText(language, '运行记录', 'Workflow run')}](${runUrl})`;
