@@ -1,0 +1,85 @@
+import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { test } from 'node:test';
+import ts from 'typescript';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+
+function listTypeScriptFiles(directory: string): string[] {
+  const full = path.join(root, directory);
+  const results: string[] = [];
+  for (const entry of readdirSync(full, { withFileTypes: true })) {
+    const relative = path.posix.join(directory, entry.name);
+    if (entry.isDirectory()) results.push(...listTypeScriptFiles(relative));
+    else if (entry.name.endsWith('.ts')) results.push(relative);
+  }
+  return results.sort();
+}
+
+function collectLocalImports(relativeFile: string): string[] {
+  const full = path.join(root, relativeFile);
+  const source = ts.createSourceFile(full, readFileSync(full, 'utf8'), ts.ScriptTarget.ES2022, true);
+  const imports = new Set<string>();
+  const resolveSpecifier = (specifier: string) => {
+    if (!specifier.startsWith('.')) return;
+    const resolved = path.posix.normalize(path.posix.join(path.posix.dirname(relativeFile), specifier));
+    imports.add(resolved);
+  };
+  const visit = (node: ts.Node) => {
+    if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node))
+      && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
+      resolveSpecifier(node.moduleSpecifier.text);
+    } else if (ts.isCallExpression(node)
+      && node.expression.kind === ts.SyntaxKind.ImportKeyword
+      && node.arguments.length === 1
+      && ts.isStringLiteral(node.arguments[0])) {
+      resolveSpecifier(node.arguments[0].text);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return [...imports].sort();
+}
+
+const productionFiles = [
+  ...listTypeScriptFiles('scripts'),
+  ...listTypeScriptFiles('worker/src'),
+  ...listTypeScriptFiles('.github/pi-extensions'),
+];
+
+test('tsconfig covers all production and test TypeScript directories', () => {
+  const tsconfig = JSON.parse(readFileSync(path.join(root, 'tsconfig.json'), 'utf8')) as { include: string[] };
+  for (const pattern of ['worker/src/**/*.ts', 'scripts/**/*.ts', '.github/pi-extensions/**/*.ts', 'test/**/*.ts']) {
+    assert.ok(tsconfig.include.includes(pattern), `tsconfig.json must include ${pattern}`);
+  }
+});
+
+test('runtime boundary isolation: worker and standalone fast-mode config have no cross-directory script imports', () => {
+  for (const file of listTypeScriptFiles('worker/src')) {
+    const deps = collectLocalImports(file);
+    assert.deepEqual(deps.filter(dep => !dep.startsWith('worker/')), [], `${file} must stay isolated in worker/`);
+  }
+  // Runtime tests copy configure-review-fast-mode.ts standalone into an isolated sandbox.
+  assert.deepEqual(
+    collectLocalImports('scripts/configure-review-fast-mode.ts'),
+    [],
+    'scripts/configure-review-fast-mode.ts must stay self-contained without local imports',
+  );
+  for (const file of productionFiles) {
+    const deps = collectLocalImports(file);
+    assert.deepEqual(deps.filter(dep => dep.startsWith('test/')), [], `${file} must never import test files`);
+  }
+});
+
+test('Pi extensions depend only on scripts and never form reverse dependencies from scripts', () => {
+  for (const file of listTypeScriptFiles('scripts')) {
+    const deps = collectLocalImports(file);
+    assert.deepEqual(
+      deps.filter(dep => dep.startsWith('.github/pi-extensions/') || dep.startsWith('worker/')),
+      [],
+      `${file} must not import Pi extensions or worker modules`,
+    );
+  }
+});
