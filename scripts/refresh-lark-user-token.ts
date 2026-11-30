@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { pathToFileURL } from 'node:url';
+import { isMainModule, requiredEnv } from './cli.ts';
 
 type AppInput = {
   appId: string;
@@ -50,11 +50,6 @@ export const larkScopes = [
   'base:view:read',
   'base:record:read',
 ].join(' ');
-
-function required(value: string | undefined, name: string) {
-  if (!value) throw new Error(`Missing ${name}`);
-  return value;
-}
 
 function setSecret(repository: string, environment: string, name: string, value: string) {
   return new Promise<void>((resolve, reject) => {
@@ -180,19 +175,19 @@ export async function authorizeLarkUser(
 
 export async function main() {
   const app = {
-    appId: required(process.env.LARK_APP_ID, 'LARK_APP_ID'),
-    appSecret: required(process.env.LARK_APP_SECRET, 'LARK_APP_SECRET'),
-    repository: required(process.env.GITHUB_REPOSITORY, 'GITHUB_REPOSITORY'),
+    appId: requiredEnv('LARK_APP_ID'),
+    appSecret: requiredEnv('LARK_APP_SECRET'),
+    repository: requiredEnv('GITHUB_REPOSITORY'),
   };
   const result = process.env.LARK_AUTHORIZE === 'true'
     ? await authorizeLarkUser(app)
     : await refreshLarkUserToken({
       ...app,
-      refreshToken: required(process.env.LARK_REFRESH_TOKEN, 'LARK_REFRESH_TOKEN'),
+      refreshToken: requiredEnv('LARK_REFRESH_TOKEN'),
     });
   console.log(`Lark user token ready; access expires in ${result.expiresIn ?? 'unknown'}s, refresh expires in ${result.refreshExpiresIn ?? 'unknown'}s`);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMainModule(import.meta.url)) {
   await main();
 }

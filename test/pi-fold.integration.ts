@@ -9,8 +9,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { parse } from 'yaml';
-import { inventoryDigest } from '../scripts/review-coverage.ts';
-import { buildReviewRequest } from '../scripts/review-request.ts';
+import { buildReviewRequest, inventoryDigest } from '../scripts/review-coverage.ts';
 import { writeReviewInput } from '../scripts/write-review-input.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));

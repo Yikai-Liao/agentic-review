@@ -1,11 +1,18 @@
 import { open, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { isDeepStrictEqual } from 'node:util';
-import { findingLabels, parseReviewResult, type ReviewResult } from '../../scripts/review-result.ts';
+import { findingLabels, parseReviewResult, threadStatuses, type ReviewResult } from '../../scripts/review-result.ts';
 import { validateCommentLines } from '../../scripts/review-diff-lines.ts';
-import { pendingCoverage, readReviewProgress } from '../../scripts/review-coverage.ts';
+import {
+  applyReviewScopeDecision,
+  assertRequestReplyMatchesSource,
+  pendingCoverage,
+  persistReviewProgress,
+  readReviewProgress,
+  reviewScopeModes,
+  type ReviewScopeDecision,
+} from '../../scripts/review-coverage.ts';
 import { budgetMessages, reviewBudgetSeconds, reviewPhase } from '../../scripts/review-budget.ts';
-import { persistReviewProgress, validateReviewScope, type ReviewScopeDecision } from '../../scripts/review-request.ts';
+import { shaPattern } from '../../scripts/review-protocol.ts';
 
 type BoundaryResult = {
   entries: Array<{ type: 'custom_message'; customType: string; content: string; display: boolean }>;
@@ -71,7 +78,7 @@ export default function reviewTools(pi: ExtensionAPI, now = Date.now) {
     parameters: {
       type: 'object',
       properties: {
-        mode: { type: 'string', enum: ['full', 'incremental', 'focused'] },
+        mode: { type: 'string', enum: [...reviewScopeModes] },
         rationale: { type: 'string', minLength: 1 },
         explicit_text: { type: 'string' },
         ranges: {
@@ -80,8 +87,8 @@ export default function reviewTools(pi: ExtensionAPI, now = Date.now) {
             type: 'object',
             properties: {
               targets: { type: 'array', minItems: 1, items: { type: 'string', minLength: 1 } },
-              comparison_start: { type: 'string', pattern: '^[0-9a-f]{40}$' },
-              comparison_end: { type: 'string', pattern: '^[0-9a-f]{40}$' },
+              comparison_start: { type: 'string', pattern: shaPattern.source },
+              comparison_end: { type: 'string', pattern: shaPattern.source },
             },
             required: ['targets', 'comparison_start', 'comparison_end'],
             additionalProperties: false,
@@ -98,15 +105,8 @@ export default function reviewTools(pi: ExtensionAPI, now = Date.now) {
       const progressPath = process.env.REVIEW_PROGRESS_PATH;
       if (!workspace || !contextPath || !progressPath) throw new Error('Review scope paths are unavailable');
       const coverage = await readReviewProgress(contextPath, progressPath);
-      if (Object.keys(input).sort().join(',') !== 'explicit_text,mode,ranges,rationale') throw new Error('Invalid review scope decision fields');
-      const scope = { ...input, kind: coverage.request.source === 'thread' ? 'thread' as const : 'pr' as const };
-      validateReviewScope(scope, coverage.request);
-      if (scope.mode !== coverage.scope?.mode || !isDeepStrictEqual(scope.ranges, coverage.scope?.ranges)) {
-        for (const entry of coverage.ledger) {
-          if (entry.status === 'out_of_scope') entry.status = 'pending';
-        }
-      }
-      await persistReviewProgress(progressPath, { scope: input, ledger: coverage.ledger });
+      const nextProgress = applyReviewScopeDecision(coverage, input);
+      await persistReviewProgress(progressPath, nextProgress);
       return { content: [{ type: 'text', text: 'Review scope recorded.' }] };
     },
   });
@@ -141,7 +141,7 @@ export default function reviewTools(pi: ExtensionAPI, now = Date.now) {
             type: 'object',
             properties: {
               root_comment_id: { type: 'integer', minimum: 1 },
-              status: { type: 'string', enum: ['resolved', 'severity_increased', 'reintroduced'] },
+              status: { type: 'string', enum: [...threadStatuses] },
               evidence: { type: 'string', minLength: 10, maxLength: 500, description: 'One-line status reason, written into the status mark on the original finding\'s first line.' },
             },
             required: ['root_comment_id', 'status', 'evidence'],
@@ -178,7 +178,7 @@ export default function reviewTools(pi: ExtensionAPI, now = Date.now) {
         if (pending.length && phase() === 'investigate') {
           throw new Error(`Incomplete coverage: ${pending.length} files still pending, e.g. ${pending[0]}. Partial results are accepted only after the wrap-up notice; mark investigated files complete or continue the investigation.`);
         }
-        if ((coverage.request.source === 'thread') !== (parsed.request_reply !== null)) throw new Error('Review request_reply does not match request source');
+        assertRequestReplyMatchesSource(coverage.request.source, parsed.request_reply);
         if (parsed.comments.length) {
           const target = process.env.REVIEW_TARGET_PATH;
           if (!target) throw new Error('Review target path is unavailable');

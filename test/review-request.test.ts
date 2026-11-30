@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { comparisonUsable, buildReviewRequest, prepareDefaultReviewPlan, type ReviewCoverage } from '../scripts/review-request.ts';
+import { comparisonUsable, buildReviewRequest, prepareDefaultReviewPlan, type ReviewCoverage } from '../scripts/review-coverage.ts';
 
 const base = 'a'.repeat(40);
 const oldHead = 'b'.repeat(40);

@@ -1,12 +1,11 @@
-import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { promisify } from 'node:util';
+import { runCommand, type CommandRunner } from './git.ts';
+import { isMainModule, requiredEnv } from './cli.ts';
+import { repositoryPattern } from './review-protocol.ts';
 import { reviewMetadataStart, reviewMetadataEnd } from './review-usage.ts';
 
-export type Run = (command: string, args: string[]) => Promise<string>;
 type RecordWithId = { id: number | string; [key: string]: unknown };
 type Discussion = {
   issue_comments: RecordWithId[];
@@ -22,8 +21,6 @@ export type DiscussionBaseline = {
   fingerprints: Record<keyof Discussion, Record<string, string>>;
 };
 
-const exec = promisify(execFile);
-export const runGh: Run = async (command, args) => (await exec(command, args, { encoding: 'utf8', maxBuffer: Infinity })).stdout;
 const fingerprint = (record: RecordWithId) => createHash('sha256').update(JSON.stringify(record)).digest('hex');
 
 export function groupReviewThreads(discussion: DiscussionThreads) {
@@ -47,11 +44,11 @@ const selectFields = (record: Record<string, unknown>, fields: readonly string[]
 
 // The current PR, related PRs, and discussion refresh share one evidence shape: review text and positions are kept,
 // while avatars, follower lists, and API navigation URLs repeated on every comment stay out of the model context.
-function discussionEvidence(record: RecordWithId): RecordWithId {
+function discussionEvidence(record: RecordWithId, appSlug = process.env.REVIEW_APP_SLUG): RecordWithId {
   const { url, node_id, issue_url, pull_request_url, _links, user, performed_via_github_app, ...evidence } = record;
   // Run statistics are for humans only; our own footer must not become paid review material next round.
   // Limited to the current app identity: the same markers from humans or other bots remain evidence.
-  if (process.env.REVIEW_APP_SLUG && (user as { login?: string } | null)?.login === `${process.env.REVIEW_APP_SLUG}[bot]`
+  if (appSlug && (user as { login?: string } | null)?.login === `${appSlug}[bot]`
     && typeof evidence.body === 'string') {
     const start = evidence.body.lastIndexOf(reviewMetadataStart);
     const end = evidence.body.indexOf(reviewMetadataEnd, start);
@@ -68,8 +65,14 @@ function discussionEvidence(record: RecordWithId): RecordWithId {
   return evidence;
 }
 
-export async function readDiscussion(repository: string, pull: string, run: Run = runGh, baseline?: DiscussionBaseline) {
-  if (!/^[\w.-]+\/[\w.-]+$/.test(repository) || !/^[1-9]\d*$/.test(pull)) throw new Error('Invalid PR target');
+export async function readDiscussion(
+  repository: string,
+  pull: string,
+  run: CommandRunner = runCommand,
+  baseline?: DiscussionBaseline,
+  appSlug = process.env.REVIEW_APP_SLUG,
+) {
+  if (!repositoryPattern.test(repository) || !/^[1-9]\d*$/.test(pull)) throw new Error('Invalid PR target');
   if (baseline && (baseline.repository !== repository || baseline.pull !== pull ||
       !Number.isFinite(Date.parse(baseline.since)))) throw new Error('Invalid discussion baseline');
   // Fixed startup baseline; a one-second overlap covers GitHub's second-precision boundary, and fingerprints drop duplicates.
@@ -106,7 +109,7 @@ export async function readDiscussion(repository: string, pull: string, run: Run 
     }
     discussion[kind] = pages.flat().map(record => {
       if (!Number.isInteger(record?.id) || typeof record.body !== 'string') throw new Error(`Invalid ${kind} record`);
-      return discussionEvidence(record);
+      return discussionEvidence(record, appSlug);
     });
   }
   const pages = JSON.parse(responses[routes.length]!);
@@ -139,14 +142,10 @@ export async function readDiscussion(repository: string, pull: string, run: Run 
     baseline: { repository, pull, since, fingerprints } satisfies DiscussionBaseline };
 }
 
-export async function main(run: Run = runGh) {
-  const required = (name: string) => {
-    if (!process.env[name]) throw new Error(`Missing ${name}`);
-    return process.env[name]!;
-  };
-  const baseline: DiscussionBaseline = JSON.parse(readFileSync(path.join(required('REVIEW_WORKSPACE_PATH'), 'discussion-baseline.json'), 'utf8'));
-  const snapshot: DiscussionThreads = JSON.parse(readFileSync(`${required('REVIEW_INPUT_PATH')}.discussion.json`, 'utf8'));
-  const { discussion, removed_thread_ids } = await readDiscussion(required('REVIEW_REPOSITORY'), required('REVIEW_PULL_NUMBER'), run, baseline);
+export async function main(run: CommandRunner = runCommand) {
+  const baseline: DiscussionBaseline = JSON.parse(readFileSync(path.join(requiredEnv('REVIEW_WORKSPACE_PATH'), 'discussion-baseline.json'), 'utf8'));
+  const snapshot: DiscussionThreads = JSON.parse(readFileSync(`${requiredEnv('REVIEW_INPUT_PATH')}.discussion.json`, 'utf8'));
+  const { discussion, removed_thread_ids } = await readDiscussion(requiredEnv('REVIEW_REPOSITORY'), requiredEnv('REVIEW_PULL_NUMBER'), run, baseline);
   const comments = new Map(snapshot.inline_comments.map(comment => [comment.id, comment]));
   for (const comment of discussion.inline_comments) comments.set(comment.id, comment);
   const states = new Map(snapshot.threads.map(state => [state.id, state]));
@@ -167,6 +166,6 @@ export async function main(run: Run = runGh) {
     issue_comments: discussion.issue_comments, reviews: discussion.reviews, threads, removed_threads }, null, 2);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMainModule(import.meta.url)) {
   main().then(console.log).catch(error => { console.error(error); process.exitCode = 1; });
 }

@@ -2,7 +2,7 @@ import { rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { findCatalogCost, type CatalogModel, type ModelCost } from '../../scripts/review-pricing.ts';
-import { parseReviewUsage, type ModelUsage, type ReviewUsage } from '../../scripts/review-usage.ts';
+import { accumulateReviewUsage, parseReviewUsage, type ModelUsage, type ReviewUsage } from '../../scripts/review-usage.ts';
 
 type AssistantMessage = {
   role: 'assistant';
@@ -105,19 +105,10 @@ export default function reviewCost(pi: ExtensionAPI) {
     if (usageError) throw usageError;
     if (ended.role !== 'assistant') return;
     // Per-turn details are already in the session JSONL assistant messages; only accumulate here, never log them.
-    const usage = structuredClone((ended as AssistantMessage).usage);
-    if (!summary) summary = { turns: 1, priceKnown, first: usage, total: structuredClone(usage) };
-    else {
-      summary.turns++;
-      for (const key of ['input', 'output', 'cacheRead', 'cacheWrite', 'totalTokens'] as const) summary.total[key] += usage[key];
-      // Some providers do not report reasoning separately; keep it unknown rather than zero.
-      summary.total.reasoning = summary.total.reasoning === undefined || usage.reasoning === undefined
-        ? undefined : summary.total.reasoning + usage.reasoning;
-      for (const key of ['input', 'output', 'cacheRead', 'cacheWrite', 'total'] as const) summary.total.cost[key] += usage.cost[key];
-    }
+    summary = accumulateReviewUsage(summary, (ended as AssistantMessage).usage, priceKnown);
     const workspace = process.env.REVIEW_WORKSPACE_PATH;
     if (!workspace) throw new Error('Review workspace is unavailable for usage statistics');
     // Save only existing SDK statistics, no text and no model calls; missing or corrupt data is rejected at publication.
-    writeFileSync(path.join(workspace, 'review-usage.json'), `${JSON.stringify(parseReviewUsage(summary))}\n`, { mode: 0o600 });
+    writeFileSync(path.join(workspace, 'review-usage.json'), `${JSON.stringify(summary)}\n`, { mode: 0o600 });
   });
 }

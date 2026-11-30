@@ -10,7 +10,7 @@ import {
   findReviewCheckpointSafely,
   findReviewWorkspaceArtifact,
   findReviewWorkspaceArtifactSafely,
-  main,
+  resolveReviewCheckpoint,
 } from '../scripts/find-review-checkpoint.ts';
 import { findLatestReviewWorkspace } from '../scripts/find-review-request.ts';
 
@@ -254,7 +254,6 @@ test('returns no checkpoint when no successful review exists', async () => {
 
 test('A merged fix keeps the trusted review baseline, while conflict resolutions still enter the incremental diff', async (t) => {
   const directory = mkdtempSync(path.join(tmpdir(), 'review-checkpoint-'));
-  const originalEnv = { ...process.env };
   const git = (...args: string[]) => execFileSync('git', ['-C', directory, ...args], { encoding: 'utf8', stdio: 'pipe' }).trim();
   try {
     git('init', '-b', 'review');
@@ -290,14 +289,9 @@ test('A merged fix keeps the trusted review baseline, while conflict resolutions
     let reviewedBase = baseSha;
     const queried = new Set<string>();
     const artifactRequests: string[] = [];
-    Object.assign(process.env, {
-      REVIEW_TARGET_PATH: directory, REPOSITORY: 'owner/repo', REPOSITORY_ID: '1',
-      PULL_NUMBER: '7', BASE_SHA: baseSha, REVIEW_APP_SLUG: 'review-app', GH_TOKEN: 'read-token',
-      CONTROL_REPOSITORY: 'control/review', CONTROL_TOKEN: 'control-token',
-      GITHUB_GRAPHQL_URL: 'https://api.github.test/graphql', GITHUB_API_URL: 'https://api.github.test',
-    });
-    t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
-      if (String(input) === process.env.GITHUB_GRAPHQL_URL) {
+    const graphqlUrl = 'https://api.github.test/graphql';
+    const fetchImpl: typeof fetch = async (input: string | URL | Request, init?: RequestInit) => {
+      if (String(input) === graphqlUrl) {
         const { variables } = JSON.parse(String(init?.body)) as { variables: Record<string, string> };
         const repository = Object.fromEntries(Object.entries(variables)
           .filter(([key]) => key.startsWith('oid'))
@@ -310,11 +304,22 @@ test('A merged fix keeps the trusted review baseline, while conflict resolutions
       }
       artifactRequests.push(String(input));
       return Response.json({ artifacts: [{ id: 3, name: 'review-completed-workspace-1-7-automatic-99-1', expired }] });
-    });
-    const resolve = async (headSha: string) => {
-      process.env.HEAD_SHA = headSha;
-      return main();
     };
+    const resolve = (headSha: string) => resolveReviewCheckpoint({
+      targetPath: directory,
+      repository: 'owner/repo',
+      repositoryId: '1',
+      pullNumber: '7',
+      baseSha,
+      headSha,
+      appSlug: 'review-app',
+      token: 'read-token',
+      controlRepository: 'control/review',
+      controlToken: 'control-token',
+      graphql: graphqlUrl,
+      api: 'https://api.github.test',
+      fetchImpl,
+    });
 
     for (const [name, headSha, value] of [
       ['plain merge', mergedSha, 3], ['conflict resolution', resolvedSha, 6],
@@ -341,7 +346,6 @@ test('A merged fix keeps the trusted review baseline, while conflict resolutions
       assert.deepEqual(artifactRequests, []);
     });
   } finally {
-    process.env = originalEnv;
     rmSync(directory, { recursive: true, force: true });
   }
 });

@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { parse } from 'yaml';
-import { buildFooter, usageDetails } from '../scripts/publish-review.ts';
+import { buildFooter, usageDetails } from '../scripts/review-render.ts';
 import costExtension from '../.github/pi-extensions/review-cost.ts';
 import { loadReviewPrompt } from '../scripts/load-review-prompt.ts';
 import { parseReviewUsage, type ModelUsage } from '../scripts/review-usage.ts';

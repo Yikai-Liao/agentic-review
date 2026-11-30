@@ -4,8 +4,8 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { runCommand, type CommandRunner } from '../scripts/git.ts';
 import { checkoutReviewTarget, prepareReviewBase } from '../scripts/prepare-review-sources.ts';
-import { runGh, type Run } from '../scripts/refresh-review-discussion.ts';
 
 test('After merge and source branch deletion, checkout still uses the original PR snapshot, not the merge commit or latest branch', async t => {
   const directory = await mkdtemp(path.join(tmpdir(), 'review-merged-'));
@@ -69,7 +69,7 @@ for (const side of ['head', 'base'] as const) test(`When only ${side} contains p
   const marker = path.join(directory, 'lfs-started');
   const filter = path.join(directory, 'lfs-filter');
   await writeFile(filter, `#!/bin/sh\ntouch '${marker}'\nexit 1\n`, { mode: 0o755 });
-  const run: Run = (command, args) => runGh(command, [
+  const run: CommandRunner = (command, args) => runCommand(command, [
     '-c', `filter.lfs.process=${filter}`, '-c', `filter.lfs.smudge=${filter}`, '-c', 'filter.lfs.required=true', ...args,
   ]);
   const target = path.join(directory, 'target');

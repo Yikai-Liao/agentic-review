@@ -2,8 +2,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
-import { parseReviewCoverage } from './review-coverage.ts';
-import type { ReviewContext, ReviewProgress } from './review-request.ts';
+import { parseReviewCoverage, type ReviewContext, type ReviewProgress } from './review-coverage.ts';
 
 // Carry over evidence and determinable progress before startup; natural-language scope, cross-file impact, and counter-evidence in discussion are still judged by the agent.
 export function prepareReviewWorkspace({ workspace, context, previousPath, threadPath, readChanges }: {

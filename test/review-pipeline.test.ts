@@ -6,6 +6,17 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { test } from 'node:test';
+import {
+  buildReviewRequest,
+  initialReviewCoverage,
+  inventoryDigest,
+  loadPreviousRequestCoverage,
+  prepareDefaultReviewPlan,
+  readReviewProgress,
+  reviewInventory,
+  sealReviewContext,
+  validateCoverageCompletion,
+} from '../scripts/review-coverage.ts';
 
 const exec = promisify(execFile);
 
@@ -79,20 +90,24 @@ test(`${source}: the CLI publishes by the trusted request and maintains review c
     git('add', '.'); git('commit', '-qm', 'head');
     const head = git('rev-parse', 'HEAD');
     const contextPath = path.join(directory, 'context', 'review-context.json');
-    const attributionPath = path.join(directory, 'attribution.json');
-    await writeFile(attributionPath, JSON.stringify({ reviewed: [], composition: [], pull_requests: [] }));
     const progressPath = path.join(workspace, 'review-progress.json');
     const coveragePath = path.join(workspace, 'review-coverage.json');
     const outputPath = path.join(directory, 'outputs');
     const env = {
-      ...process.env, REVIEW_TARGET_PATH: target, REVIEW_ATTRIBUTION_PATH: attributionPath, REVIEW_CONTEXT_PATH: contextPath, REVIEW_PROGRESS_PATH: progressPath,
+      ...process.env, REVIEW_TARGET_PATH: target, REVIEW_CONTEXT_PATH: contextPath, REVIEW_PROGRESS_PATH: progressPath,
       REVIEW_REPOSITORY: 'owner/repo', REVIEW_REPOSITORY_ID: '1', REVIEW_PULL_NUMBER: '7', REVIEW_BASE_SHA: base, REVIEW_HEAD_SHA: head,
       REVIEW_TRIGGER_SOURCE: source, GITHUB_RUN_ID: '20', GITHUB_RUN_ATTEMPT: '1', GITHUB_OUTPUT: outputPath,
       REVIEW_PREVIOUS_REQUEST_WORKSPACE_PATH: '', REVIEW_COMMENT_ID: source === 'automatic' ? '' : '123',
       REVIEW_COMMENT_ROOT_ID: source === 'automatic' ? '' : '123',
       REVIEW_COMMENT_BODY: source === 'automatic' ? '' : '@agentic-review please check how the doc relates to the PR\r\nhttps://example.feishu.cn/wiki/test',
     };
-    await exec(process.execPath, ['scripts/review-request.ts'], { env });
+    await sealReviewContext({
+      request: buildReviewRequest({
+        source, commentId: env.REVIEW_COMMENT_ID, rootCommentId: env.REVIEW_COMMENT_ROOT_ID, text: env.REVIEW_COMMENT_BODY,
+        repository: 'owner/repo', pullNumber: 7, baseSha: base, headSha: head, comparisonStart: base, runId: '20', runAttempt: '1',
+      }),
+      targetPath: target, contextPath, progressPath, sourceReviewed: [], outputPath,
+    });
     const outputs = Object.fromEntries((await readFile(outputPath, 'utf8')).trim().split('\n').map((line) => line.split('=')));
     assert.equal(outputs.comparison_start, base);
     const sealedContext = await readFile(contextPath, 'utf8');
@@ -274,8 +289,6 @@ test(`${source}: the CLI publishes by the trusted request and maintains review c
 }
 
 test('trusted inventory includes reverted incremental files and intervals from repeated failures', async () => {
-  const { buildReviewRequest, initialReviewCoverage, prepareDefaultReviewPlan, reviewInventory } = await import('../scripts/review-request.ts');
-  const { inventoryDigest, readReviewProgress, validateCoverageCompletion } = await import('../scripts/review-coverage.ts');
   const directory = await mkdtemp(path.join(tmpdir(), 'review-reverted-'));
   const git = (...args: string[]) => execFileSync('git', ['-C', directory, ...args], { encoding: 'utf8' }).trim();
   try {
@@ -309,17 +322,30 @@ test('trusted inventory includes reverted incremental files and intervals from r
     await mkdir(workspace);
     await writeFile(path.join(oldWorkspace, 'review-coverage.json'), JSON.stringify(old));
     const contextPath = path.join(directory, 'context-20.json');
-    const attributionPath = path.join(directory, 'attribution.json');
-    await writeFile(attributionPath, JSON.stringify({ reviewed: [], composition: [], pull_requests: [] }));
     const progressPath = path.join(workspace, 'review-progress.json');
     const outputPath = path.join(directory, 'outputs');
-    const env = { ...process.env, REVIEW_TARGET_PATH: directory, REVIEW_ATTRIBUTION_PATH: attributionPath, REVIEW_CONTEXT_PATH: contextPath, REVIEW_PROGRESS_PATH: progressPath,
-      REVIEW_REPOSITORY: 'owner/repo', REVIEW_PULL_NUMBER: '7', REVIEW_BASE_SHA: a, REVIEW_HEAD_SHA: c,
-      REVIEW_TRIGGER_SOURCE: 'pr_comment', REVIEW_COMMENT_ID: '2', REVIEW_COMMENT_ROOT_ID: '2', REVIEW_COMMENT_BODY: '',
-      GITHUB_RUN_ID: '20', GITHUB_RUN_ATTEMPT: '1', GITHUB_OUTPUT: outputPath,
-      REVIEW_PREVIOUS_REQUEST_WORKSPACE_PATH: oldWorkspace, REVIEW_PREVIOUS_RUN_ID: '10',
-      REVIEW_PREVIOUS_RUN_ATTEMPT: '1', REVIEW_PREVIOUS_SOURCE: 'pr_comment', REVIEW_PREVIOUS_PUBLISHED: 'false' };
-    await exec(process.execPath, ['scripts/review-request.ts'], { env });
+    const sealRound = async (options: {
+      headSha: string;
+      runId: string;
+      previousRunId: string;
+      previousPublished: boolean;
+      contextFile: string;
+    }) => {
+      const previous = await loadPreviousRequestCoverage({
+        previousPath: oldWorkspace, repository: 'owner/repo', pullNumber: 7,
+        runId: options.previousRunId, runAttempt: '1', source: 'pr_comment', published: options.previousPublished,
+      });
+      await sealReviewContext({
+        request: buildReviewRequest({
+          source: 'pr_comment', commentId: '2', rootCommentId: '2', text: '',
+          repository: 'owner/repo', pullNumber: 7, baseSha: a, headSha: options.headSha,
+          comparisonStart: a, runId: options.runId, runAttempt: '1',
+        }),
+        targetPath: directory, contextPath: options.contextFile, progressPath,
+        sourceReviewed: [], previous, outputPath,
+      });
+    };
+    await sealRound({ headSha: c, runId: '20', previousRunId: '10', previousPublished: false, contextFile: contextPath });
     const coverage = await readReviewProgress(contextPath, progressPath);
     const outputs = Object.fromEntries((await readFile(outputPath, 'utf8')).trim().split('\n').map((line) => line.split('=')));
     assert.deepEqual(coverage.ledger.map((entry: { path: string }) => entry.path), ['auth.ts', 'payments.ts']);
@@ -334,8 +360,7 @@ test('trusted inventory includes reverted incremental files and intervals from r
     await writeFile(path.join(directory, 'payments.ts'), 'new payments');
     git('add', 'payments.ts'); git('commit', '-qm', 'third');
     const d = git('rev-parse', 'HEAD');
-    await exec(process.execPath, ['scripts/review-request.ts'], { env: { ...env,
-      REVIEW_HEAD_SHA: d, GITHUB_RUN_ID: '30', REVIEW_PREVIOUS_RUN_ID: '20', REVIEW_CONTEXT_PATH: path.join(directory, 'context-30.json') } });
+    await sealRound({ headSha: d, runId: '30', previousRunId: '20', previousPublished: false, contextFile: path.join(directory, 'context-30.json') });
     const third = await readReviewProgress(path.join(directory, 'context-30.json'), progressPath);
     assert.deepEqual(third.default_plan!.ranges.map((range: { comparison_start: string; comparison_end: string }) =>
       [range.comparison_start, range.comparison_end]), [[a, b], [b, c], [c, d]]);
@@ -343,8 +368,7 @@ test('trusted inventory includes reverted incremental files and intervals from r
     // A working draft partially published within the time budget is a valid previous record, and the next round inherits its unreviewed scope too.
     await chmod(oldWorkspace, 0o700);
     await writeFile(path.join(oldWorkspace, 'review-coverage.json'), JSON.stringify({ ...coverage, status: 'published' }));
-    await exec(process.execPath, ['scripts/review-request.ts'], { env: { ...env, REVIEW_PREVIOUS_PUBLISHED: 'true',
-      REVIEW_HEAD_SHA: d, GITHUB_RUN_ID: '40', REVIEW_PREVIOUS_RUN_ID: '20', REVIEW_CONTEXT_PATH: path.join(directory, 'context-40.json') } });
+    await sealRound({ headSha: d, runId: '40', previousRunId: '20', previousPublished: true, contextFile: path.join(directory, 'context-40.json') });
     const afterPartial = await readReviewProgress(path.join(directory, 'context-40.json'), progressPath);
     assert.equal(afterPartial.default_plan!.reason, 'resume_failed_scope');
     assert.deepEqual(afterPartial.default_plan!.ranges.map((range: { comparison_start: string; comparison_end: string }) =>

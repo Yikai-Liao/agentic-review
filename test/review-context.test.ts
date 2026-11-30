@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { loadReviewPrompt } from '../scripts/load-review-prompt.ts';
-import { buildReviewRequest, initialReviewCoverage } from '../scripts/review-request.ts';
+import { buildReviewRequest, initialReviewCoverage } from '../scripts/review-coverage.ts';
 import { prepareReviewInput } from '../scripts/prepare-review-input.ts';
 import { reviewInputContext } from '../scripts/write-review-input.ts';
 
@@ -281,35 +281,23 @@ test('A source-reviewed thread file remains a startup change', async t => {
   await writeFile(progressPath, JSON.stringify(progress));
   await writeFile(manifestPath, JSON.stringify(manifest));
 
-  const environment = {
-    REVIEW_REPOSITORY: 'owner/repo', REVIEW_PULL_NUMBER: '7',
-    REVIEW_TARGET_PATH: path.join(f.workspace, 'review-target'),
-    REVIEW_BASE_PATH: path.join(f.workspace, 'review-base'),
-    REVIEW_ASSOCIATIONS_PATH: path.join(f.temporary, 'review-associations.json'),
-    REVIEW_CONTEXT_PATH: contextPath, REVIEW_ATTRIBUTION_PATH: path.join(f.temporary, 'review-attribution.json'),
-    REVIEW_WORKSPACE_PATH: path.join(f.workspace, 'review-workspace'),
-    REVIEW_INPUT_PATH: path.join(f.temporary, 'thread-review-input.json'),
-    REVIEW_PREVIOUS_REQUEST_WORKSPACE_PATH: '', REVIEW_PREVIOUS_WORKSPACE_PATH: '',
-  };
-  const previous = new Map(Object.keys(environment).map(key => [key, process.env[key]]));
-  Object.assign(process.env, environment);
-  try {
-    const snapshot = JSON.parse(await readFile(path.join(f.temporary, 'snapshot.json'), 'utf8'));
-    const comments = [{ id: 123, body: 'Original issue', path: 'auth.ts' },
-      { id: 456, in_reply_to_id: 123, body: 'Please recheck', path: 'auth.ts' }];
-    await prepareReviewInput(snapshot, {
+  const snapshot = JSON.parse(await readFile(path.join(f.temporary, 'snapshot.json'), 'utf8'));
+  const associations = JSON.parse(await readFile(path.join(f.temporary, 'review-associations.json'), 'utf8'));
+  const comments = [{ id: 123, body: 'Original issue', path: 'auth.ts' },
+    { id: 456, in_reply_to_id: 123, body: 'Please recheck', path: 'auth.ts' }];
+  const input = path.join(f.temporary, 'thread-review-input.json');
+  await prepareReviewInput({
+    snapshot, context, associations, attribution: { pull_requests: [], reviewed: ['auth.ts'], composition: [] },
+    targetPath: path.join(f.workspace, 'review-target'), basePath: path.join(f.workspace, 'review-base'),
+    workspacePath: path.join(f.workspace, 'review-workspace'), inputPath: input,
+    discussionSnapshot: {
       discussion: { issue_comments: [], inline_comments: comments, reviews: [], threads: [] }, removed_thread_ids: [],
       baseline: { repository: 'owner/repo', pull: '7', since: '2026-11-30T00:00:00Z',
         fingerprints: { issue_comments: {}, inline_comments: {}, reviews: {}, threads: {} } },
-    }, async (command, args) => (await exec(command, args)).stdout);
-  } finally {
-    for (const [key, value] of previous) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  }
+    },
+    run: async (command, args) => (await exec(command, args)).stdout,
+  });
 
-  const input = path.join(f.temporary, 'thread-review-input.json');
   const patches = JSON.parse(await readFile(input, 'utf8')).materials.filter((item: { kind: string }) => item.kind === 'changes');
   assert.equal(progress.ledger.find((entry: { path: string }) => entry.path === 'auth.ts').status, 'source_reviewed');
   const threadPatch = patches.find((item: { location: string }) => item.location === 'auth.ts');
@@ -384,6 +372,7 @@ for (const source of ['automatic', 'pr_comment', 'thread'] as const) test(`Full 
   assert.ok(!output.includes(prompt));
   const config = await readFile(path.join(f.workspace, 'review-target/.git/config'), 'utf8');
   assert.doesNotMatch(config, /target-readonly|extraheader|credential/);
+  await assert.rejects(readFile(path.join(f.temporary, 'review-attribution.json')), { code: 'ENOENT' });
 });
 
 test('A new in-progress Check on the same snapshot does not hide the earlier successful review, and full preparation carries over all completed entries', async t => {

@@ -4,8 +4,15 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { prepareReviewWorkspace } from '../scripts/prepare-review-workspace.ts';
-import { inventoryDigest, readReviewProgress, validateCoverageCompletion } from '../scripts/review-coverage.ts';
-import { buildReviewRequest, initialReviewCoverage, type ReviewCoverage, type ReviewProgress } from '../scripts/review-request.ts';
+import {
+  buildReviewRequest,
+  initialReviewCoverage,
+  inventoryDigest,
+  readReviewProgress,
+  validateCoverageCompletion,
+  type ReviewCoverage,
+  type ReviewProgress,
+} from '../scripts/review-coverage.ts';
 
 test('resume preserves the index and completed files while reopening the requested thread file', () => {
   const directory = mkdtempSync(path.join(tmpdir(), 'review-resume-'));

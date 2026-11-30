@@ -1,11 +1,11 @@
 import { mkdir } from 'node:fs/promises';
-import { runGh, type Run } from './refresh-review-discussion.ts';
+import { runCommand, type CommandRunner } from './git.ts';
 
 // Static review checks out only LFS pointers; no hooks run and no LFS filter downloads objects.
 const checkoutOptions = ['-c', 'core.hooksPath=/dev/null',
   '-c', 'filter.lfs.process=', '-c', 'filter.lfs.smudge=', '-c', 'filter.lfs.required=false'];
 
-export async function fetchReviewCommits(target: string, commits: string[], run: Run = runGh) {
+export async function fetchReviewCommits(target: string, commits: string[], run: CommandRunner = runCommand) {
   const missing: string[] = [];
   for (const sha of new Set(commits)) {
     try {
@@ -21,13 +21,13 @@ export async function fetchReviewCommits(target: string, commits: string[], run:
   }
 }
 
-export async function prepareReviewBase(target: string, base: string, sha: string, run: Run = runGh) {
+export async function prepareReviewBase(target: string, base: string, sha: string, run: CommandRunner = runCommand) {
   await fetchReviewCommits(target, [sha], run);
   // Share the target repository's downloaded Git objects; creating worktrees runs no target repository hooks.
   await run('git', ['-C', target, ...checkoutOptions, 'worktree', 'add', '--detach', base, sha]);
 }
 
-export async function checkoutReviewTarget(target: string, repositoryUrl: string, base: string, head: string, run: Run = runGh) {
+export async function checkoutReviewTarget(target: string, repositoryUrl: string, base: string, head: string, run: CommandRunner = runCommand) {
   await mkdir(target, { recursive: true });
   await run('git', ['-C', target, 'init', '--quiet']);
   await run('git', ['-C', target, 'remote', 'add', 'origin', repositoryUrl]);

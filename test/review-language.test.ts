@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { parse } from 'yaml';
 import { loadReviewPrompt } from '../scripts/load-review-prompt.ts';
-import { buildFooter, checkText, coverageNotice } from '../scripts/publish-review.ts';
+import { buildFooter, checkText, coverageNotice } from '../scripts/review-render.ts';
 import { findingLabelFromText, findingLabelText, parseReviewLanguage, reportHeading, reviewCheckMessages, reviewLanguageInstruction } from '../scripts/review-language.ts';
 import { findingLabels, type FindingLabel } from '../scripts/review-result.ts';
 

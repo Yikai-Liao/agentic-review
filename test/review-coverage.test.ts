@@ -1,7 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildReviewRequest, initialReviewCoverage, validateReviewScope } from '../scripts/review-request.ts';
-import { inventoryDigest, parseReviewCoverage, parseReviewProgress, validateAuditCheckpoint, validateCoverageCompletion } from '../scripts/review-coverage.ts';
+import {
+  buildReviewRequest,
+  initialReviewCoverage,
+  inventoryDigest,
+  parseReviewCoverage,
+  parseReviewProgress,
+  validateAuditCheckpoint,
+  validateCoverageCompletion,
+  validateReviewScope,
+} from '../scripts/review-coverage.ts';
 
 function fixture() {
   const request = buildReviewRequest({ source: 'automatic', repository: 'owner/repo', pullNumber: 7, baseSha: 'a'.repeat(40), headSha: 'b'.repeat(40), runId: '20' });
