@@ -315,9 +315,10 @@ jobs:
         run: |
           mkdir -p "$HOME/.pi/agent" "$REVIEW_WORKSPACE_PATH"
           chmod 700 "$REVIEW_WORKSPACE_PATH"
-          # Pi native retry with only the initial wait raised to 15 seconds, then 30 and 60.
+          # Cap initial response-header waits at 90s (down from Pi's 5m default) and use Pi native retry at 15s, 30s, and 60s.
           cat > "$HOME/.pi/agent/settings.json" <<'JSON'
           {
+            "httpIdleTimeoutMs": 90000,
             "retry": { "baseDelayMs": 15000 },
             "compaction": { "enabled": true }
           }

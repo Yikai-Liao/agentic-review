@@ -381,14 +381,14 @@ test('The extension enforces the time budget: within budget it refuses early sto
 
     // Wrap-up phase: notify once, ask again to wrap up when stopping without submission, and accept partial conclusions.
     clock = 360_000;
-    assert.match(turnEnd().entries[0].content, /The time budget has entered wrap-up/);
+    assert.match(turnEnd().entries[0].content, /The time budget has entered wrap-up.*\{ body, comments, thread_updates, request_reply \}/);
     assert.equal(turnEnd(), undefined);
     assert.match(settle().entries[0].content, /The time budget has entered wrap-up/);
     assert.equal(call('bash'), undefined);
 
     // After expiry only submission is allowed; without one, remind once more and then end truthfully.
     clock = 540_000;
-    assert.match(call('bash').reason, /every tool except `submit_review` is rejected/);
+    assert.match(call('bash').reason, /every tool except `submit_review` is rejected.*\{ body, comments, thread_updates, request_reply \}/);
     assert.equal(call('submit_review'), undefined);
     assert.match(settle().entries[0].content, /The time budget is exhausted/);
     assert.equal(settle(), undefined);
@@ -426,14 +426,85 @@ test('A small PR submits as soon as everything is complete without waiting for w
   }
 });
 
-test('The time budget must be configured explicitly and exceed the wrap-up reserve', async () => {
-  const { reviewBudgetSeconds, reviewPhase } = await import('../scripts/review-budget.ts');
+test('The time budget must be configured explicitly, exceed the wrap-up reserve, and cap retry grace', async () => {
+  const { maxRetryGraceSeconds, reviewBudgetSeconds, reviewPhase } = await import('../scripts/review-budget.ts');
   for (const value of [undefined, '', '180', '600.5', 'abc']) assert.throws(() => reviewBudgetSeconds(value), /REVIEW_TIME_BUDGET_SECONDS/);
   assert.equal(reviewBudgetSeconds('540'), 540);
+  assert.equal(maxRetryGraceSeconds, 180);
   assert.equal(reviewPhase(undefined, 10_000_000, 540), 'investigate');
   assert.equal(reviewPhase(0, 359_999, 540), 'investigate');
   assert.equal(reviewPhase(0, 360_000, 540), 'wrap_up');
   assert.equal(reviewPhase(0, 540_000, 540), 'submit_only');
+  assert.equal(reviewPhase(0, 519_999, 540, 160_000), 'investigate');
+  assert.equal(reviewPhase(0, 520_000, 540, 160_000), 'wrap_up');
+  assert.equal(reviewPhase(0, 360_000, 540, -50_000), 'wrap_up');
+  assert.equal(reviewPhase(0, 360_000, 540, Number.NaN), 'wrap_up');
+  assert.equal(reviewPhase(0, 539_999, 540, 300_000), 'investigate');
+  assert.equal(reviewPhase(0, 540_000, 540, 300_000), 'wrap_up');
+  assert.equal(reviewPhase(0, 720_000, 540, 300_000), 'submit_only');
+});
+
+test('Failed or aborted turns never emit wrap-up mid-retry, and recovered provider retries credit bounded downtime', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'review-retry-grace-'));
+  const originalEnv = { ...process.env };
+  try {
+    const workspace = path.join(directory, 'workspace');
+    await mkdir(workspace);
+    process.env.REVIEW_WORKSPACE_PATH = workspace;
+    process.env.REVIEW_RESULT_PATH = path.join(directory, 'review-result.json');
+    await configureProgress(directory);
+    const progress = JSON.parse(await readFile(process.env.REVIEW_PROGRESS_PATH!, 'utf8'));
+    progress.ledger[0].status = 'pending';
+    await writeFile(process.env.REVIEW_PROGRESS_PATH!, JSON.stringify(progress));
+    let clock = 0;
+    const handlers = new Map<string, (event?: any) => any>();
+    let submit: any;
+    reviewTools({
+      on: (event: string, handler: any) => handlers.set(event, handler),
+      registerTool: definition => { if (definition.name === 'submit_review') submit = definition; },
+    }, () => clock);
+    const beforeRequest = () => handlers.get('before_provider_request')!();
+    const turnEnd = (outcome: string) => handlers.get('turn_end')!({ outcome });
+    const call = (toolName: string) => handlers.get('tool_call')!({ toolName });
+
+    handlers.get('agent_start')!();
+    // Aborted turns neither emit wrap-up nor start a retry-recovery window.
+    clock = 10_000;
+    beforeRequest();
+    clock = 400_000;
+    assert.equal(turnEnd('aborted'), undefined);
+
+    // Two consecutive failed attempts starting at 220s and recovering at 425s (205s lost, capped at 180s).
+    clock = 220_000;
+    beforeRequest();
+    clock = 370_000;
+    assert.equal(turnEnd('error'), undefined, 'Error turns past raw 360s must not inject wrap-up before SDK retry');
+    clock = 385_000;
+    beforeRequest();
+    clock = 395_000;
+    assert.equal(turnEnd('error'), undefined);
+    clock = 425_000;
+    beforeRequest();
+
+    // With 180s credited back, wall-clock 539s is 359s active (still investigate).
+    clock = 539_000;
+    assert.equal(call('bash'), undefined);
+    await assertSubmissionFailed(submit.execute('call', result), /1 files still pending.*only after the wrap-up notice/);
+    assert.equal(turnEnd('completed'), undefined);
+
+    // Wall-clock 540s reaches 360s active (wrap_up), and 720s reaches 540s active (submit_only).
+    clock = 540_000;
+    beforeRequest();
+    assert.match(turnEnd('completed').entries[0].content, /The time budget has entered wrap-up/);
+    clock = 719_000;
+    assert.equal(call('bash'), undefined);
+    clock = 720_000;
+    assert.match(call('bash').reason, /every tool except `submit_review` is rejected/);
+    assert.deepEqual((await submit.execute('call', result)).details, { queued: true });
+  } finally {
+    process.env = originalEnv;
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 test('The footer shows the cost estimate and omits the Action version and review scope', () => {
