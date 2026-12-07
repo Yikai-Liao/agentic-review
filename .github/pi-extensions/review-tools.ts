@@ -25,7 +25,7 @@ type ExtensionAPI = {
     [key: string]: unknown;
     execute: (...args: any[]) => Promise<unknown>;
   }): void;
-  on(event: 'agent_start', handler: () => void): void;
+  on(event: 'agent_start' | 'before_provider_request', handler: () => void): void;
   on(event: 'turn_end' | 'agent_before_settle', handler: (event: { outcome: string }) => BoundaryResult): void;
   on(event: 'tool_call', handler: (event: { toolName: string }) => { block: true; reason: string } | undefined): void;
 };
@@ -40,13 +40,33 @@ export default function reviewTools(pi: ExtensionAPI, now = Date.now) {
   // Timing starts when the agent starts; only the trusted extension judges the budget, and the model cannot declare it exhausted.
   const budget = reviewBudgetSeconds(process.env.REVIEW_TIME_BUDGET_SECONDS);
   let startedAt: number | undefined;
+  let attemptStartedAt: number | undefined;
+  let recoveringSince: number | undefined;
+  let retryRecoveryMs = 0;
   let wrapUpSent = false;
   let submitNowSent = false;
-  const phase = () => reviewPhase(startedAt, now(), budget);
+  const phase = () => reviewPhase(startedAt, now(), budget, retryRecoveryMs);
 
   pi.on('agent_start', () => { startedAt ??= now(); });
 
-  pi.on('turn_end', () => {
+  pi.on('before_provider_request', () => {
+    const current = now();
+    if (recoveringSince !== undefined) {
+      retryRecoveryMs += Math.max(0, current - recoveringSince);
+      recoveringSince = undefined;
+    }
+    attemptStartedAt = current;
+  });
+
+  pi.on('turn_end', (event) => {
+    // Failed or aborted turns run before Pi schedules native retries; never inject wrap-up mid-retry.
+    if (event.outcome !== 'completed') {
+      if (event.outcome === 'error') recoveringSince ??= attemptStartedAt ?? now();
+      attemptStartedAt = undefined;
+      return undefined;
+    }
+    recoveringSince = undefined;
+    attemptStartedAt = undefined;
     if (submitted || wrapUpSent || phase() === 'investigate') return undefined;
     wrapUpSent = true;
     return notice(budgetMessages.wrapUp);

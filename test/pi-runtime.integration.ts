@@ -9,6 +9,7 @@ import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { parse, parseAllDocuments } from 'yaml';
+import reviewTools from '../.github/pi-extensions/review-tools.ts';
 
 const actionDirectory = process.env.PI_ACTION_DIRECTORY;
 const sdkDirectory = process.env.PI_SDK_DIRECTORY;
@@ -37,6 +38,7 @@ const settings = JSON.parse(workflow.jobs.review.steps.find((step: any) => step.
 assert.deepEqual(SettingsManager.inMemory(settings).getRetrySettings(), {
   enabled: true, maxRetries: 3, baseDelayMs: 15000, maxAgentDelayMs: 60000,
 });
+assert.equal(SettingsManager.inMemory(settings).getHttpIdleTimeoutMs(), 90000);
 const extension = fileURLToPath(new URL('../.github/pi-extensions/review-runtime.ts', import.meta.url));
 assert.ok(agent.with.extensions.includes('control/.github/pi-extensions/review-runtime.ts'));
 const tpm = 'Rate limit reached for gpt-test on tokens per min (TPM): Limit 1000000, Used 808641, Requested 269328.';
@@ -109,7 +111,8 @@ test('The real workflow configuration registers an off-catalog model and calls t
 });
 
 async function run(compact: boolean, reply: (response: ServerResponse, attempt: number) => void,
-  verify: (result: { requests: any[]; events: any[]; session: any; sessionLog: any[] }) => void) {
+  verify: (result: { requests: any[]; events: any[]; session: any; sessionLog: any[] }) => void,
+  extraSettings: Record<string, unknown> = {}) {
   const directory = await mkdtemp(path.join(tmpdir(), 'pi-review-runtime-'));
   const requests: any[] = [], events: any[] = [];
   const server = createServer(async (request, response) => {
@@ -137,7 +140,7 @@ async function run(compact: boolean, reply: (response: ServerResponse, attempt: 
       }
     }
     // The check shortens time scales; production settings are verified separately above, and retries are still done entirely by the SDK.
-    const settingsManager = SettingsManager.inMemory({ ...settings, retry: { ...settings.retry, baseDelayMs: 20 }, cacheWarming: 'off',
+    const settingsManager = SettingsManager.inMemory({ ...settings, ...extraSettings, retry: { ...settings.retry, baseDelayMs: 20 }, cacheWarming: 'off',
       compaction: { enabled: compact, reserveTokens: 512, keepRecentTokens: 1 } });
     const agentDir = path.join(directory, 'agent');
     const loader = new DefaultResourceLoader({ cwd: directory, agentDir, settingsManager,
@@ -176,6 +179,97 @@ for (const [name, retryAfter] of [['persistent HTTP 503', '0.001'], ['Retry-Afte
   });
 }
 
+test('Real stalled gateway past raw wrap-up: httpIdleTimeoutMs aborts hung headers, preserves retry input and cache key, and credits recovery time', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'pi-review-stall-grace-'));
+  const hungResponses = new Set<ServerResponse>();
+  const originalEnv = { ...process.env };
+  let clock = 0;
+  const requests: any[] = [], events: any[] = [];
+  const server = createServer(async (request, response) => {
+    let body = '';
+    for await (const chunk of request) body += chunk;
+    requests.push(JSON.parse(body));
+    const attempt = requests.length;
+    if (attempt === 1) {
+      // Simulate 150s of gateway stall crossing the raw 360s wrap-up mark before headers time out.
+      clock = 370_000;
+      hungResponses.add(response);
+      return;
+    }
+    const clocks: Record<number, number> = {
+      2: 400_000, // 400s wall - 165s credited = 235s active (investigate)
+      3: 525_000, // 525s wall - 165s credited = 360s active (wrap_up)
+      4: 705_000, // 705s wall - 165s credited = 540s active (submit_only)
+      5: 706_000, // settles after one submitNow reminder
+    };
+    clock = clocks[attempt] ?? 710_000;
+    response.writeHead(200, { 'content-type': 'text/event-stream' });
+    const item = { type: 'message', id: `msg_${attempt}`, role: 'assistant', content: [{ type: 'output_text', text: `Step ${attempt}.` }] };
+    response.write(`data: ${JSON.stringify({ type: 'response.output_item.done', output_index: 0, item })}\n\n`);
+    response.end(`data: ${JSON.stringify({ type: 'response.completed', response: {
+      id: `resp_${attempt}`, status: 'completed', output: [item], usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 },
+    } })}\n\n`);
+  });
+  let session: any;
+  try {
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address() as { port: number };
+    const workspace = path.join(directory, 'workspace');
+    await mkdir(workspace, { recursive: true });
+    process.env.REVIEW_WORKSPACE_PATH = workspace;
+    process.env.REVIEW_RESULT_PATH = path.join(directory, 'result.json');
+    process.env.REVIEW_TIME_BUDGET_SECONDS = '540';
+    const runtime = await ModelRuntime.create({ authPath: path.join(directory, 'auth.json'), modelsPath: null, refreshOnCreate: false });
+    runtime.registerProvider('openai', { apiKey: 'test-key', baseUrl: `http://127.0.0.1:${address.port}/v1`, api: 'openai-responses',
+      models: [{ id: 'gpt-test', name: 'test', reasoning: false, input: ['text'], contextWindow: 272000, maxTokens: 100,
+        cost: { input: 1, output: 2, cacheRead: 0.1, cacheWrite: 1.25 } }] });
+    const manager = SessionManager.create(directory, path.join(directory, 'sessions'));
+    const settingsManager = SettingsManager.inMemory({ ...settings, httpIdleTimeoutMs: 60,
+      retry: { ...settings.retry, baseDelayMs: 20 }, cacheWarming: 'off', compaction: { enabled: false } });
+    const agentDir = path.join(directory, 'agent');
+    const loader = new DefaultResourceLoader({ cwd: directory, agentDir, settingsManager,
+      additionalExtensionPaths: [
+        fileURLToPath(new URL('../.github/pi-extensions/review-cost.ts', import.meta.url)),
+        extension,
+      ],
+      extensionFactories: [(pi: any) => reviewTools(pi, () => clock)],
+      noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true,
+      noContextFiles: true, systemPrompt: 'Loopback Review verification.' });
+    await loader.reload();
+    assert.deepEqual(loader.getExtensions().errors, []);
+    ({ session } = await createAgentSession({ cwd: directory, agentDir, modelRuntime: runtime,
+      model: runtime.getModel('openai', 'gpt-test'), resourceLoader: loader, tools: [], settingsManager, sessionManager: manager }));
+    let started = false;
+    session.subscribe((event: any) => {
+      events.push(event);
+      if (event.type === 'agent_start' && !started) { started = true; clock = 220_000; }
+      if (event.type === 'auto_retry_start') clock = 385_000;
+    });
+    await session.prompt('Fixed review rules.');
+
+    assert.equal(requests.length, 5);
+    assert.equal(requests[0].prompt_cache_key, 'agentic-review', 'review-tools before_provider_request must not clobber review-cost payload');
+    assert.equal(requests[1].prompt_cache_key, 'agentic-review');
+    assert.deepEqual(requests[1].input, requests[0].input, 'Failed attempt past raw 360s must not inject wrap-up before SDK retry');
+    assert.match(JSON.stringify(requests[2].input), /while files are pending and no wrap-up notice has arrived/,
+      'Credited retry downtime must keep the recovered turn in the investigate phase');
+    assert.match(JSON.stringify(requests[3].input), /The time budget has entered wrap-up/,
+      'Active 360s enters wrap-up cleanly');
+    assert.match(JSON.stringify(requests[4].input), /The time budget is exhausted/,
+      'Active 540s emits one submitNow reminder and then settles');
+    assert.equal(events.filter(event => event.type === 'auto_retry_start').length, 1);
+    const sessionLog = (await readFile(manager.getSessionFile(), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    assert.ok(sessionLog.some(entry => entry.type === 'message' && entry.message.stopReason === 'error'
+      && /timed out/i.test(String(entry.message.errorMessage))));
+  } finally {
+    for (const response of hungResponses) response.destroy();
+    session?.dispose();
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    process.env = originalEnv;
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 test('Real normal turn: Pi native retry waits exponentially as configured and continues unchanged', async () => {
   const hints = [0.08, 0.01, 0.005];
   await run(false, (response, attempt) => stream(response, attempt <= hints.length
