@@ -90,7 +90,7 @@ jobs:
       # The agent token covers the owner's repositories with the Review App installed, for querying linked code, PRs, and issues per downstream rules; it is always read-only.
       - name: Mint cross-repository read-only token
         id: read-token
-        uses: actions/create-github-app-token@v3.4.0
+        uses: actions/create-github-app-token@v3.5.0
         with:
           client-id: ${{ vars.AGENTIC_REVIEW_CLIENT_ID }}
           private-key: ${{ secrets.AGENTIC_REVIEW_APP_PRIVATE_KEY }}
@@ -174,7 +174,7 @@ jobs:
       - name: Mint check token
         id: check-token
         if: ${{ steps.duplicate-review.outputs.should_review == 'true' }}
-        uses: actions/create-github-app-token@v3.4.0
+        uses: actions/create-github-app-token@v3.5.0
         with:
           client-id: ${{ vars.AGENTIC_REVIEW_CLIENT_ID }}
           private-key: ${{ secrets.AGENTIC_REVIEW_APP_PRIVATE_KEY }}
@@ -414,7 +414,7 @@ jobs:
       - name: Mint trusted publication token
         id: publication-token
         if: ${{ always() && steps.review-check.outputs.check_id != '' }}
-        uses: actions/create-github-app-token@v3.4.0
+        uses: actions/create-github-app-token@v3.5.0
         with:
           client-id: ${{ vars.AGENTIC_REVIEW_CLIENT_ID }}
           private-key: ${{ secrets.AGENTIC_REVIEW_APP_PRIVATE_KEY }}
