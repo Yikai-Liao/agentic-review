@@ -241,7 +241,13 @@ test('The runtime registers a Responses model and keeps native retries; explicit
       });
       const provider = JSON.parse(await readFile(path.join(runtimeHome, '.pi/agent/models.json'), 'utf8')).providers.openai;
       const settings = JSON.parse(await readFile(path.join(runtimeHome, '.pi/agent/settings.json'), 'utf8'));
-      assert.deepEqual(settings, { httpIdleTimeoutMs: 90000, retry: { baseDelayMs: 15000 }, compaction: { enabled: true } });
+      assert.deepEqual(settings, {
+        httpIdleTimeoutMs: 90000,
+        retry: { baseDelayMs: 15000 },
+        compaction: { enabled: true, thresholdTokens: 200000, keepRecentTokens: 20000 },
+        'pi-self-compact': { thresholdTokens: 200000, keepRecentTokens: 20000 },
+        codemode: { mode: 'on' },
+      });
       assert.equal(provider.modelOverrides, undefined);
       assert.equal(provider.models.length, 1);
       assert.equal(provider.baseUrl, 'https://gateway.test/v1');

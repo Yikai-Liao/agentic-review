@@ -12,16 +12,6 @@
   "vulnerabilityAlerts": {
     "minimumReleaseAge": null
   },
-  "customManagers": [
-    {
-      "customType": "regex",
-      "description": "Track PI_FOLD_VERSION in central review workflow",
-      "managerFilePatterns": ["/^\\.github/workflows/review-execution\\.yml$/"],
-      "matchStrings": ["PI_FOLD_VERSION:\\s*(?<currentValue>\\d+\\.\\d+\\.\\d+)"],
-      "depNameTemplate": "pi-fold",
-      "datasourceTemplate": "npm"
-    }
-  ],
   "packageRules": [
     {
       "description": "Preserve explicit released tags for GitHub Actions per .github/AGENTS.md",
