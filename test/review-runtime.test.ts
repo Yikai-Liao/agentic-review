@@ -16,6 +16,18 @@ function readReviewWorkflow() {
   return { source, workflow: parse(source) };
 }
 
+test('PR video preview installation and extraction are conditional on the prepared video flag', () => {
+  const { workflow } = readReviewWorkflow();
+  const steps = workflow.jobs.review.steps;
+  const context = steps.find((step: any) => step.id === 'review-context');
+  const install = steps.find((step: any) => step.name === 'Install ffmpeg for PR video previews');
+  const extract = steps.find((step: any) => step.name === 'Extract PR video contact sheets');
+  assert.ok(context && install && extract);
+  const condition = "${{ steps.duplicate-review.outputs.should_review == 'true' && steps.review-context.outputs.has_video_attachments == 'true' }}";
+  assert.equal(install.if, condition); assert.equal(extract.if, condition);
+  assert.ok(steps.indexOf(install) > steps.indexOf(context)); assert.ok(steps.indexOf(extract) > steps.indexOf(install));
+  assert.match(install.run, /command -v ffmpeg/); assert.equal(extract.run, 'node control/scripts/extract-pr-video-sheets.ts');
+});
 test('The full Pi JSONL is archived after success, failure, and cancellation without relying on the success export path', () => {
   const { workflow } = readReviewWorkflow();
   const steps = workflow.jobs.review.steps;

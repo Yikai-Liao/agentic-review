@@ -2,7 +2,8 @@
 
 This file connects the central GitHub action's PR, project rules, and history to `agentic-review`; input trust boundaries follow the skill.
 
-## 0. Request and Scope
+- Image attachments listed in the PR image attachment inventory are local prepared files; inspect each available image with Pi's multimodal `read` tool and treat unavailable entries as unverified evidence. Video attachments (`<video src>` and linked `.mp4`, `.webm`, or `.mov`) are downloaded only from allowlisted GitHub hosts and represented by 4×4 contact-sheet PNGs when `ffmpeg` is available; unavailable entries remain unverified evidence.
+
 
 Read the `Review request` in the input and use the pinned request text and snapshot. An explicit natural-language scope takes precedence over the default plan, read per the skill's "only review X" and "focus on X" rules.
 

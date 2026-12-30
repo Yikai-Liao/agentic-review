@@ -9,13 +9,29 @@ import { prepareReviewWorkspace } from './prepare-review-workspace.ts';
 import { groupReviewThreads, type DiscussionBaseline, type readDiscussion } from './refresh-review-discussion.ts';
 import type { ReviewSnapshot } from './resolve-review-snapshot.ts';
 import type { ReviewContext, ReviewProgress } from './review-coverage.ts';
-import { writeReviewInput, type ReviewMaterial } from './write-review-input.ts';
+import { writeReviewInput, countTokens, type ReviewInputIndex, type ReviewMaterial } from './write-review-input.ts';
+
+export function appendReviewAttachments(inputPath: string, attachments: Array<{ path?: string; source: string; alt: string; bytes?: number; sha256_prefix?: string; url_redacted?: string; status?: string; reason?: string }>) {
+  const index = JSON.parse(readFileSync(inputPath, 'utf8')) as ReviewInputIndex;
+  const content = `${JSON.stringify(attachments, null, 2)}\n`;
+  const existing = index.materials.find(material => material.title === 'PR image attachments');
+  if (existing) {
+    writeFileSync(existing.path, content, { mode: 0o600 });
+    existing.tokens = countTokens(content);
+  } else {
+    const materialPath = path.join(`${inputPath}.materials`, `${index.materials.length + 1}.md`);
+    writeFileSync(materialPath, content, { mode: 0o600 });
+    index.materials.push({ kind: 'metadata', title: 'PR image attachments', use: 'context', path: materialPath, tokens: countTokens(content) });
+  }
+  writeFileSync(inputPath, `${JSON.stringify(index, null, 2)}\n`, { mode: 0o600 });
+}
 
 export async function prepareReviewInput({
-  snapshot, discussionSnapshot, context, associations, attribution,
+  snapshot, discussionSnapshot, context, associations, attribution, attachments = [],
   targetPath: target, basePath: base, workspacePath: workspace, inputPath, previousPath, checkpointHead, run = runCommand,
 }: {
   snapshot: ReviewSnapshot; discussionSnapshot: Awaited<ReturnType<typeof readDiscussion>>; context: ReviewContext;
+  attachments?: Array<{ path?: string; source: string; alt: string; bytes?: number; sha256_prefix?: string; url_redacted?: string; status?: string; reason?: string }>;
   associations: AssociationIndex; attribution: SourceAttribution; targetPath: string; basePath: string;
   workspacePath: string; inputPath: string; previousPath?: string; checkpointHead?: string; run?: CommandRunner;
 }) {
@@ -32,6 +48,7 @@ export async function prepareReviewInput({
   const { source_reviewed: _sourceReviewed, ...requestContext } = context;
   section('request', 'Review request', JSON.stringify(requestContext, null, 2), 'request');
   section('metadata', 'Untrusted PR metadata', JSON.stringify(metadata, null, 2));
+  if (attachments.length) section('metadata', 'PR image attachments', JSON.stringify(attachments, null, 2));
   if (typeof body === 'string' && body) section('metadata', 'PR description', body);
   const commits = await run('git', ['-C', target, 'log', '--no-decorate', '--format=fuller', `${context.request.comparison_start}..${context.request.head_sha}`, '--']);
   if (commits) section('metadata', 'PR commits', commits, 'reference');

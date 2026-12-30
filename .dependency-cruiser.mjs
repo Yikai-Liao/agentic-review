@@ -5,7 +5,7 @@ const pureNames = [
   'review-pricing', 'review-usage', 'publication', 'review-render',
 ];
 const foundationNames = [
-  ...pureNames, 'cli', 'github-api', 'git', 'review-diff-lines', 'write-review-input', 'load-review-prompt',
+  ...pureNames, 'cli', 'github-api', 'git', 'review-diff-lines', 'write-review-input', 'load-review-prompt', 'pr-image-attachments',
 ];
 const domainNames = [
   'attribute-review-sources', 'find-review-checkpoint', 'find-review-request', 'list-review-associations',
@@ -14,7 +14,7 @@ const domainNames = [
 ];
 const orchestrationNames = [
   'configure-review-fast-mode', 'prepare-review-context', 'prepare-review-publication',
-  'publish-review', 'publish-review-run', 'read-related-pr', 'refresh-lark-user-token',
+  'publish-review', 'publish-review-run', 'read-related-pr', 'refresh-lark-user-token', 'extract-pr-video-sheets',
 ];
 const pure = exact(pureNames);
 const foundation = exact(foundationNames);

@@ -22,7 +22,10 @@ All changes land in the public repository first. Older PRs, issues, and runs on 
 
 To sync immediately, run `gh workflow run sync-upstream.yml --repo Qiyin-Tech/agentic-review`, check that repository's `Sync Public Upstream` run, and compare the `main` SHAs of both repositories. When a sync fails, production keeps its current version; fix the upstream or organization-side divergence per the error and run it again.
 
-## 1. Dispatcher App
+PR image attachments
+
+Trusted preparation resolves static PNG, JPEG, WebP, and GIF images from GitHub-rendered PR content, downloads only allowlisted GitHub-hosted URLs with bounded size and time, and places validated local files in the prepared context. It extracts linked MP4, WebM, and MOV attachments into contact-sheet PNGs when `ffmpeg` is available; unavailable inventory entries remain unverified evidence. The review agent should inspect available paths with Pi's multimodal `read` tool.
+
 
 Create a private Dispatcher GitHub App under the account or organization that owns the central repository:
 

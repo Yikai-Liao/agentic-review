@@ -270,6 +270,14 @@ jobs:
           REVIEW_APP_SLUG: ${{ steps.read-token.outputs.app-slug }}
         run: node control/scripts/prepare-review-context.ts
 
+      - name: Install ffmpeg for PR video previews
+        if: ${{ steps.duplicate-review.outputs.should_review == 'true' && steps.review-context.outputs.has_video_attachments == 'true' }}
+        run: if ! command -v ffmpeg >/dev/null 2>&1; then sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ffmpeg >/dev/null; fi
+
+      - name: Extract PR video contact sheets
+        if: ${{ steps.duplicate-review.outputs.should_review == 'true' && steps.review-context.outputs.has_video_attachments == 'true' }}
+        run: node control/scripts/extract-pr-video-sheets.ts
+
       - name: Ensure ripgrep is available
         if: ${{ steps.duplicate-review.outputs.should_review == 'true' }}
         run: |
