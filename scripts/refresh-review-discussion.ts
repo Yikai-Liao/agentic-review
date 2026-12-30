@@ -97,7 +97,7 @@ export async function readDiscussion(
     ...routes.map(([kind, route]) => {
       // Reviews have no since parameter; compare locally and print only changes.
       const filter = baseline && kind !== 'reviews' ? `&since=${encodeURIComponent(baseline.since)}` : '';
-      return run('gh', ['api', '--paginate', '--slurp', `repos/${repository}/${route}?per_page=100${filter}`]);
+      return run('gh', ['api', '--paginate', '--slurp', ...(kind === 'issue_comments' || kind === 'inline_comments' ? ['-H', 'Accept: application/vnd.github.html+json'] : []), `repos/${repository}/${route}?per_page=100${filter}`]);
     }),
     run('gh', ['api', 'graphql', '--paginate', '--slurp', '-f', `query=${query}`,
       '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `pull=${pull}`]),

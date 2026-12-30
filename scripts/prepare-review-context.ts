@@ -21,6 +21,7 @@ import { parseReviewLanguage } from './review-language.ts';
 import { isMainModule, requiredEnv } from './cli.ts';
 import { workspaceArtifactName } from './review-protocol.ts';
 import { validateReviewTrigger } from './validate-review-trigger.ts';
+import { downloadAttachments, downloadVideos, extractImages, extractVideos, ffmpegOnPath, stageVideoAttachments, unavailableMetadata } from './pr-image-attachments.ts';
 
 const exec = promisify(execFile);
 
@@ -161,15 +162,39 @@ export async function main() {
   await writeFile(associationsPath, `${JSON.stringify(associations, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
   const currentDiscussion = await discussion;
   if (currentDiscussion.status === 'rejected') throw currentDiscussion.reason;
+  let metadataFailure: string | undefined;
+  let attachmentHtml: { body_html?: string } = {};
+  try {
+    const response = await fetch(`${ctx.api ?? 'https://api.github.com'}/repos/${ctx.repository}/pulls/${ctx.pullNumber}`, {
+      headers: { Accept: 'application/vnd.github.html+json', Authorization: `Bearer ${ctx.token}`, 'X-GitHub-Api-Version': '2022-11-28' },
+    });
+    if (!response.ok) metadataFailure = `GitHub metadata HTTP ${response.status}`;
+    else attachmentHtml = await response.json() as { body_html?: string };
+  } catch { metadataFailure = 'GitHub metadata request failed'; }
+  const attachmentItems = extractImages(typeof attachmentHtml.body_html === 'string' ? attachmentHtml.body_html : '', 'pr_body');
+  for (const comment of currentDiscussion.value.discussion.issue_comments) {
+    if (typeof comment.body_html === 'string') attachmentItems.push(...extractImages(comment.body_html, `pr_comment:${comment.id}`));
+  }
+  const videoItems = extractVideos(typeof attachmentHtml.body_html === 'string' ? attachmentHtml.body_html : '', 'pr_body');
+  for (const comment of currentDiscussion.value.discussion.issue_comments) if (typeof comment.body_html === 'string') videoItems.push(...extractVideos(comment.body_html, `pr_comment:${comment.id}`));
+  const stagedVideoPath = path.join(temporary, 'review-context/video-attachments.json');
+  const stagedVideos = await stageVideoAttachments(videoItems, stagedVideoPath);
+  const hasFfmpeg = await ffmpegOnPath();
+  const videoAttachments = hasFfmpeg ? await downloadVideos(stagedVideos, path.join(temporary, 'review-context/attachments')) : [];
+  const attachments = [...await downloadAttachments(attachmentItems, path.join(temporary, 'review-context/attachments')), ...videoAttachments];
+  if (metadataFailure) attachments.push(unavailableMetadata(metadataFailure));
+  await writeFile(path.join(temporary, 'review-context/attachments.json'), `${JSON.stringify(attachments, null, 2)}\n`, { mode: 0o400 });
   const previousRequestPath = previous ? previousRequestDir : '', previousAuditPath = checkpoint ? previousAuditDir : '';
   await prepareReviewInput({
     snapshot, discussionSnapshot: currentDiscussion.value, context, associations, attribution,
     targetPath: target, basePath: base, workspacePath: draft, inputPath,
+    attachments,
     previousPath: previousRequestPath || previousAuditPath || undefined, checkpointHead: checkpoint?.headSha,
   });
   const promptPath = path.join(temporary, 'review-prompt.md');
   await writeFile(promptPath, await loadReviewPrompt(control, parseReviewLanguage(process.env.REVIEW_LANGUAGE)), { mode: 0o600 });
   await appendFile(outputPath, [
+    `has_video_attachments=${stagedVideos.length > 0 && !hasFfmpeg ? 'true' : 'false'}`,
     `previous_workspace=${previousAuditPath}`, `previous_request_workspace=${previousRequestPath}`,
     `checkpoint_head=${checkpoint?.headSha ?? ''}`, `prompt_path=${promptPath}`, '',
   ].join('\n'));
