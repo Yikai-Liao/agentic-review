@@ -25,7 +25,6 @@ test('The full Pi JSONL is archived after success, failure, and cancellation wit
   assert.notEqual(agent.with.share_session, true);
   assert.deepEqual(archive.with.path.trim().split('\n'), [
     '~/.pi/agent/sessions/**/*.jsonl',
-    '~/.pi/agent/sessions/**/pi-fold-evidence/**',
   ]);
   assert.equal(archive.with['include-hidden-files'], true);
   assert.equal(archive.with['if-no-files-found'], 'error');
@@ -133,10 +132,12 @@ test('Publication mints a separate token after the agent ends, restores trusted 
   assert.ok(index('publication-token') < index('publish-review'));
   assert.ok(index('review-context') < index('pi-review'));
   const checkouts = steps.filter((step: { uses?: string }) => step.uses?.startsWith('actions/checkout@'));
-  assert.equal(checkouts.length, 1);
-  assert.equal(checkouts[0].with.ref, '${{ github.sha }}');
-  assert.equal(checkouts[0].with['persist-credentials'], false);
-  assert.equal(checkouts[0].with.path, 'control');
+  const controlCheckout = checkouts.find((step: { with?: { path?: string } }) => step.with?.path === 'control');
+  assert.equal(checkouts.length, 2);
+  assert.ok(controlCheckout);
+  assert.equal(controlCheckout.with.ref, '${{ github.sha }}');
+  assert.equal(controlCheckout.with['persist-credentials'], false);
+  assert.equal(controlCheckout.with.path, 'control');
   assert.equal(step('publish-review').env.REVIEW_CONTEXT_DIGEST, '${{ steps.review-context.outputs.context_digest }}');
   assert.equal(step('publish-review').env.REVIEW_CONTEXT_PATH, '${{ runner.temp }}/review-context/review-context.json');
   assert.equal(step('review-context').run, 'node control/scripts/prepare-review-context.ts');
