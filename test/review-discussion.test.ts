@@ -50,6 +50,11 @@ test('startup snapshot and fixed-baseline delta include all comment kinds and th
   assert.deepEqual(delta.reviews.map(x => x.id), [3, 6]);
   assert.deepEqual(delta.threads.map(x => [x.root_comment_id, x.isResolved]), [[2, true], [7, false]]);
   const routes = changed.calls.filter(args => !args.includes('graphql')).map(args => args.at(-1)!);
+  const restCalls = changed.calls.filter(args => !args.includes('graphql'));
+  assert.ok(restCalls[0].includes('Accept: application/vnd.github.full+json'));
+  assert.ok(restCalls[1].includes('Accept: application/vnd.github.full+json'));
+  assert.ok(!restCalls[0].includes('Accept: application/vnd.github.html+json'));
+  assert.ok(!restCalls[1].includes('Accept: application/vnd.github.html+json'));
   assert.ok(routes[0].includes(`since=${encodeURIComponent(initial.baseline.since)}`));
   assert.ok(routes[1].includes('&since='));
   assert.ok(!routes[2].includes('since='));
